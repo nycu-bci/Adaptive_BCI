@@ -1,4 +1,6 @@
-# VR_BCI
+# BeatSaber
+
+This project is variant of VRBCI from github.com/stereomp3/VR_BCI
 
 交接文件: https://hackmd.io/@cecnlCECNL/SkbdNyUmfe
 
