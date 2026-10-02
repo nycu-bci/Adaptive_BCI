@@ -137,3 +137,8 @@ python/eyes_movement_detect.txt
 UserSettings/
 *.csproj
 *.sln
+
+# --------------------------------------------------------------
+# NASA_TLX
+# --------------------------------------------------------------
+python/nasa_tlx_charts
