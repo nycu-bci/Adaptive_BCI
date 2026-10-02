@@ -112,3 +112,28 @@ $RECYCLE.BIN/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# --------------------------------------------------------------
+# Local analysis data, outputs and logs (large / subject data)
+# --------------------------------------------------------------
+python/Aden/
+python/EOG/
+python/old_log/
+python/Saliency_*_Raw/
+python/Grid_Outputs_*/
+python/checkpoints/
+python/training_log_*.txt
+python/erd_topomap_log_*.txt
+python/TFA2.txt
+python/eyes_movement_detect.txt
+
+# --------------------------------------------------------------
+# Unity generated files
+# --------------------------------------------------------------
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Ll]ogs/
+UserSettings/
+*.csproj
+*.sln
