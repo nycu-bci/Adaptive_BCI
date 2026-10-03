@@ -9,7 +9,7 @@ x 軸：s1 run1..run7 (邊玩邊校正；每個 run 的值是各 4-trial 區塊�
       也就是受試者當下體驗到的準確率)，接著 s2 run1..run7 (用 s1 校正完的最終模型，不再校正)
 顏色 = session (s1 藍、s2 橘)；線型 = 起點模型 (實線 = 部署模型、虛線 = 隨機)
 
-用法：python python/else/pretraining/plot_phase2_calibration.py [--result calibration_every4.json]
+用法：python python/else/pretraining/plot_phase2_calibration.py [--result calibration_ab.json] [--out deploy_vs_random_ab.png]
 """
 import os
 import json
@@ -129,8 +129,8 @@ def plot_by_condition(by, subjects, args_, n_seeds, out_png):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--result", default=os.path.join(EXP_DIR, "calibration_sham.json"))
-    ap.add_argument("--out", default=os.path.join(EXP_DIR, "deploy_vs_random.png"))
+    ap.add_argument("--result", default=os.path.join(EXP_DIR, "calibration_ab.json"))
+    ap.add_argument("--out", default=os.path.join(EXP_DIR, "deploy_vs_random_ab.png"))
     args = ap.parse_args()
 
     data = json.load(open(args.result))
