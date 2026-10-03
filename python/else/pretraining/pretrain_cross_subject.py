@@ -595,6 +595,8 @@ def parse_args():
                         "等同於直接從 --ids 名單移除")
     g.add_argument("--val_subjects", type=str, default=None,
                    help="指定當驗證集的受試者 (必須是 --ids 的子集)；未指定則依 --val_frac 隨機挑選")
+    g.add_argument("--test_subjects", type=str, default=None,
+                   help="測試受試者 (逗號分隔)：不參與訓練、不參與 early stopping，只在選定 epoch 後評估一次")
     g.add_argument("--val_frac", type=float, default=0.2,
                    help="未指定 --val_subjects 時，隨機保留多少比例的受試者當驗證集")
     g.add_argument("--no_val", action="store_true",
@@ -752,7 +754,14 @@ def run(args):
         print(f"{config.TAGS.INFO.value} --list 模式結束，未進行訓練")
         return 0
 
-    # --- 切分 train / val ---
+    # --- 切分 train / val (/ test) ---
+    test_subjects = parse_id_list(args.test_subjects, []) if args.test_subjects else []
+    if test_subjects and (session_mode or args.no_val):
+        raise SystemExit("❌ --test_subjects 只支援受試者切分 (不能搭配 session 切分或 --no_val)")
+    unknown = [s for s in test_subjects if s not in available]
+    if unknown:
+        raise SystemExit(f"❌ --test_subjects 中的 {unknown} 不在可用受試者 {available} 內")
+    test_records = [r for r in records if r["subject"] in test_subjects]
     if session_mode:
         # 同一批受試者，用 session 切分：訓練與驗證是同一群人的不同天
         train_subjects = val_subjects = available
@@ -779,11 +788,15 @@ def run(args):
             unknown = [s for s in val_subjects if s not in available]
             if unknown:
                 raise SystemExit(f"❌ --val_subjects 中的 {unknown} 不在可用受試者 {available} 內")
+            overlap = [s for s in val_subjects if s in test_subjects]
+            if overlap:
+                raise SystemExit(f"❌ {overlap} 同時出現在 --val_subjects 與 --test_subjects")
         else:
-            n_val = max(1, int(round(len(available) * args.val_frac)))
-            val_subjects = sorted(rng.sample(available, n_val), key=lambda s: int(s))
+            candidates = [s for s in available if s not in test_subjects]
+            n_val = max(1, int(round(len(candidates) * args.val_frac)))
+            val_subjects = sorted(rng.sample(candidates, n_val), key=lambda s: int(s))
 
-        train_subjects = [s for s in available if s not in val_subjects]
+        train_subjects = [s for s in available if s not in val_subjects and s not in test_subjects]
         if not train_subjects:
             raise SystemExit("❌ 訓練集沒有受試者，請調小 --val_frac 或改用 --val_subjects")
         if not val_subjects:
@@ -791,7 +804,9 @@ def run(args):
 
         print(f"\n{config.TAGS.INFO.value} 受試者切分 (held-out subject group)")
         print(f"  ├── 訓練 ({len(train_subjects)} 位): {train_subjects}")
-        print(f"  └── 驗證 ({len(val_subjects)} 位): {val_subjects}")
+        print(f"  {'├' if test_subjects else '└'}── 驗證 ({len(val_subjects)} 位): {val_subjects}")
+        if test_subjects:
+            print(f"  └── 測試 ({len(test_subjects)} 位，只在選定 epoch 後評估一次): {test_subjects}")
 
         train_records = [r for r in records if r["subject"] in train_subjects]
         val_records = [r for r in records if r["subject"] in val_subjects]
@@ -817,11 +832,19 @@ def run(args):
     else:
         X_va = y_va = codes_va = None
         val_subj_order, stats_va = [], None
+    if test_records:
+        X_te, y_te, codes_te, test_subj_order, stats_te = build_window_arrays(
+            test_records, channel_index, args.segment_len, args.stride,
+            args.exclude_failed, "測試集")
+    else:
+        stats_te = None
 
     if args.align:
         X_tr = euclidean_align(X_tr, codes_tr, len(train_subj_order), "訓練集")
         if X_va is not None:
             X_va = euclidean_align(X_va, codes_va, len(val_subj_order), "驗證集")
+        if test_records:
+            X_te = euclidean_align(X_te, codes_te, len(test_subj_order), "測試集")
 
     train_ds = to_dataset(X_tr, y_tr)
     val_ds = to_dataset(X_va, y_va) if X_va is not None else None
@@ -913,6 +936,7 @@ def run(args):
               f"請引用相同設定的 held-out 實驗結果")
         per_subject, overall = {}, None
         by_loss = by_acc = None
+        test_per_subject, test_overall = {}, None
     else:
         # --- 取回 val_loss 最低的權重 (train() 已存成 train-best.pth) ---
         best_path = os.path.join(work_dir, "train-best.pth")
@@ -956,6 +980,16 @@ def run(args):
             trainer.model.load_state_dict(
                 torch.load(best_path, map_location=trainer.device)['model_state_dict'])
         print(f"{config.TAGS.INFO.value} 儲存的權重依 {args.select_by}：epoch {best_epoch + 1}")
+
+        # --- 測試受試者：只用已選定的 epoch 評估一次，不影響任何選擇 ---
+        test_per_subject, test_overall = {}, None
+        if test_records:
+            test_per_subject, test_overall = evaluate_per_subject(
+                trainer.model, X_te, y_te, codes_te, test_subj_order, trainer.device)
+            print(f"\n{config.TAGS.INFO.value} 測試受試者準確率 (epoch {best_epoch + 1}，未參與任何選擇)")
+            for sub, acc in test_per_subject.items():
+                print(f"  ├── subject {sub:>3}: {acc * 100:5.2f}%")
+            print(f"  └── 整體 {test_overall * 100:.2f}%")
 
     # --- 存檔 (鍵名與 generate_random_models / EEGPrediction 相容) ---
     checkpoint = {
@@ -1005,6 +1039,10 @@ def run(args):
             "select_by": args.select_by,
             "by_val_loss": by_loss,
             "by_val_acc": by_acc,
+            "test_subjects": test_subjects,
+            "test_per_subject": test_per_subject,
+            "test_overall": test_overall,
+            "test_stats": stats_te,
             "train_stats": stats_tr,
             "val_stats": stats_va,
             "history": hist,
