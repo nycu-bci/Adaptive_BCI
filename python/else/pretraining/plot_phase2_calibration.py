@@ -5,9 +5,12 @@ Phase 2 校正模擬的視覺化：部署模型 (預訓練) vs 隨機起點
 上圖：全部 22 位受試者，每人用「沒看過他」的 fold 模型當起點 (等同部署配方的估計)，平均 ± 1 SE
 下排：部署模型 (fold1) 真正 held out 的 5 位受試者，逐人畫
 
-x 軸：s1 run1..run7 (邊玩邊校正；每個 run 的值是各 4-trial 區塊「校正前」準確率的平均，
-      也就是受試者當下體驗到的準確率)，接著 s2 run1..run7 (用 s1 校正完的最終模型，不再校正)
+x 軸：s1 真實 run 1..7，接著 s2 真實 run 1..7。每個點是該 run 40 個 trial 的模型真實判斷正確率
+      (每個 trial 用當下的模型判斷，校正在每 4 個 trial 之後才發生)，多個 seed 取平均；只有 6 個 run 的 session 缺真實 run 3
+校正依 metrics_summary.csv 的 A/B 條件：condition A 只在真實 run 1-3 校正，condition B 七個 run 都校正；
+      s2 接續 s1 校正完的模型 (replay buffer 每個 session 清空)
 顏色 = session (s1 藍、s2 橘)；線型 = 起點模型 (實線 = 部署模型、虛線 = 隨機)
+另存 *_by_condition.png：依 condition A / B 分兩張圖
 
 用法：python python/else/pretraining/plot_phase2_calibration.py [--result calibration_ab.json] [--out deploy_vs_random_ab.png]
 """
