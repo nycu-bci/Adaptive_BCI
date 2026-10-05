@@ -274,7 +274,7 @@ def window_one_run(x_trials, y_trials, segment_len, stride):
     # (trial, channel, sample) -> (trial, sample, channel)，對齊 prepare_datasets 的內部排列
     x_trials = np.transpose(x_trials, (0, 2, 1))
 
-    segments, labels = [], []
+    segments, labels, trial_idx = [], [], []
     for i, trial in enumerate(x_trials):
         if trial.shape[0] < segment_len:
             continue
@@ -283,22 +283,26 @@ def window_one_run(x_trials, y_trials, segment_len, stride):
             window = bandpass(data - np.mean(data, axis=1, keepdims=True))  # CAR 後沿時間軸濾波
             segments.append(window)
             labels.append(y_trials[i])
+            trial_idx.append(i)
 
     if not segments:
-        return None, None
+        return None, None, None
 
     # (N, segment_len, channel) -> (N, channel, segment_len) -> 補上 SCCNet 需要的 dummy 維度
     x = np.transpose(np.stack(segments), (0, 2, 1)).astype(np.float32, copy=False)
-    return x[:, None, :, :], np.asarray(labels, dtype=np.int64)
+    return x[:, None, :, :], np.asarray(labels, dtype=np.int64), np.asarray(trial_idx, dtype=np.int64)
 
 
-def build_window_arrays(records, channel_index, segment_len, stride, exclude_failed, label_name):
-    """載入並前處理一組 run，回傳 (X, y, subject_codes, subjects, stats)
+def build_window_arrays(records, channel_index, segment_len, stride, exclude_failed, label_name,
+                        return_trials=False):
+    """載入並前處理一組 run，回傳 (X, y, subject_codes, subjects, stats)；
+    return_trials=True 時多回傳每個視窗所屬的全域 trial 編號 (trial 層級多數決用)
 
     X: (N, 1, channel, segment_len) float32
     subject_codes: 每個視窗對應的受試者索引，供 per-subject 評估使用
     """
-    blocks, label_blocks, code_blocks = [], [], []
+    blocks, label_blocks, code_blocks, trial_blocks = [], [], [], []
+    trial_offset = 0
     subjects = sorted({r["subject"] for r in records}, key=lambda s: int(s))
     subject_to_code = {s: i for i, s in enumerate(subjects)}
     n_failed_dropped, n_trials_used, n_runs_used = 0, 0, 0
@@ -320,7 +324,7 @@ def build_window_arrays(records, channel_index, segment_len, stride, exclude_fai
                 continue
 
         x = x[:, channel_index, :]
-        xb, yb = window_one_run(x, y, segment_len, stride)
+        xb, yb, tb = window_one_run(x, y, segment_len, stride)
         if xb is None:
             print(f"  ⚠️  {rec['path']} 的 trial 長度不足 {segment_len}，略過")
             continue
@@ -328,6 +332,8 @@ def build_window_arrays(records, channel_index, segment_len, stride, exclude_fai
         blocks.append(xb)
         label_blocks.append(yb)
         code_blocks.append(np.full(len(yb), subject_to_code[rec["subject"]], dtype=np.int16))
+        trial_blocks.append(tb + trial_offset)
+        trial_offset += len(y)
         n_trials_used += len(y)
         n_runs_used += 1
 
@@ -342,7 +348,8 @@ def build_window_arrays(records, channel_index, segment_len, stride, exclude_fai
     X = np.concatenate(blocks, axis=0)
     y = np.concatenate(label_blocks, axis=0)
     codes = np.concatenate(code_blocks, axis=0)
-    del blocks, label_blocks, code_blocks
+    trials = np.concatenate(trial_blocks, axis=0)
+    del blocks, label_blocks, code_blocks, trial_blocks
 
     counts = np.bincount(y, minlength=config.N_Class)
     stats = dict(n_runs=n_runs_used, n_trials=n_trials_used, n_windows=len(X),
@@ -355,6 +362,8 @@ def build_window_arrays(records, channel_index, segment_len, stride, exclude_fai
     if exclude_failed:
         print(f"      (已排除 {n_failed_dropped} 個失敗 trial)")
 
+    if return_trials:
+        return X, y, codes, subjects, stats, trials
     return X, y, codes, subjects, stats
 
 
@@ -565,6 +574,32 @@ def evaluate_per_subject(model, X, y, codes, subjects, device, batch_size=512):
                 correct[code] += int((preds[mask] == yb[mask]).sum())
                 total[code] += int(mask.sum())
 
+    per_subject = {s: (float(correct[i] / total[i]) if total[i] else float('nan'))
+                   for i, s in enumerate(subjects)}
+    overall = float(correct.sum() / total.sum()) if total.sum() else float('nan')
+    return per_subject, overall
+
+
+def evaluate_per_subject_trials(model, X, y, codes, trials, subjects, device, batch_size=512):
+    """trial 層級準確率：每個 trial 的視窗多數決；平手時取平均機率較高的類別。回傳 ({subject: acc}, 整體 acc)"""
+    model.eval()
+    probs = []
+    with torch.no_grad():
+        for i in range(0, len(X), batch_size):
+            xb = torch.from_numpy(X[i:i + batch_size]).to(device).float()
+            probs.append(torch.softmax(model(xb.squeeze(1)), dim=1).cpu().numpy())
+    probs = np.concatenate(probs)
+    votes = probs.argmax(1)
+    correct = np.zeros(len(subjects), dtype=np.int64)
+    total = np.zeros(len(subjects), dtype=np.int64)
+    for t in np.unique(trials):
+        sel = trials == t
+        n1 = int(votes[sel].sum())
+        n0 = int(sel.sum()) - n1
+        pred = 1 if n1 > n0 else 0 if n0 > n1 else int(probs[sel, 1].mean() > probs[sel, 0].mean())
+        code = int(codes[sel][0])
+        correct[code] += int(pred == int(y[sel][0]))
+        total[code] += 1
     per_subject = {s: (float(correct[i] / total[i]) if total[i] else float('nan'))
                    for i, s in enumerate(subjects)}
     overall = float(correct.sum() / total.sum()) if total.sum() else float('nan')
@@ -833,9 +868,9 @@ def run(args):
         X_va = y_va = codes_va = None
         val_subj_order, stats_va = [], None
     if test_records:
-        X_te, y_te, codes_te, test_subj_order, stats_te = build_window_arrays(
+        X_te, y_te, codes_te, test_subj_order, stats_te, trials_te = build_window_arrays(
             test_records, channel_index, args.segment_len, args.stride,
-            args.exclude_failed, "測試集")
+            args.exclude_failed, "測試集", return_trials=True)
     else:
         stats_te = None
 
@@ -937,6 +972,7 @@ def run(args):
         per_subject, overall = {}, None
         by_loss = by_acc = None
         test_per_subject, test_overall = {}, None
+        test_trial_per_subject, test_trial_overall = {}, None
     else:
         # --- 取回 val_loss 最低的權重 (train() 已存成 train-best.pth) ---
         best_path = os.path.join(work_dir, "train-best.pth")
@@ -983,13 +1019,16 @@ def run(args):
 
         # --- 測試受試者：只用已選定的 epoch 評估一次，不影響任何選擇 ---
         test_per_subject, test_overall = {}, None
+        test_trial_per_subject, test_trial_overall = {}, None
         if test_records:
             test_per_subject, test_overall = evaluate_per_subject(
                 trainer.model, X_te, y_te, codes_te, test_subj_order, trainer.device)
+            test_trial_per_subject, test_trial_overall = evaluate_per_subject_trials(
+                trainer.model, X_te, y_te, codes_te, trials_te, test_subj_order, trainer.device)
             print(f"\n{config.TAGS.INFO.value} 測試受試者準確率 (epoch {best_epoch + 1}，未參與任何選擇)")
             for sub, acc in test_per_subject.items():
-                print(f"  ├── subject {sub:>3}: {acc * 100:5.2f}%")
-            print(f"  └── 整體 {test_overall * 100:.2f}%")
+                print(f"  ├── subject {sub:>3}: {acc * 100:5.2f}%  (trial 多數決 {test_trial_per_subject[sub] * 100:5.2f}%)")
+            print(f"  └── 整體 {test_overall * 100:.2f}%  (trial 多數決 {test_trial_overall * 100:.2f}%)")
 
     # --- 存檔 (鍵名與 generate_random_models / EEGPrediction 相容) ---
     checkpoint = {
@@ -1042,6 +1081,8 @@ def run(args):
             "test_subjects": test_subjects,
             "test_per_subject": test_per_subject,
             "test_overall": test_overall,
+            "test_trial_per_subject": test_trial_per_subject,
+            "test_trial_overall": test_trial_overall,
             "test_stats": stats_te,
             "train_stats": stats_tr,
             "val_stats": stats_va,
