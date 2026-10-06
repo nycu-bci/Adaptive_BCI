@@ -36,7 +36,17 @@ update_model = False  # 在 unity 傳輸字串後，會更新這個 (UnityMarker
 unity_update_model_str = None  # 跟上面的那個為一組的，都從 unity 那邊接收，接收後，根據模型名稱替換模型
 # 訓練 (EEG_train FT train) 使用的位置，訓練完成後，會更新為訓練模型，在 lobby 選擇新模型也會 update
 import os
-NOW_TRAINED_CHECKPOINT = os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "c_000.pth")
+NOW_TRAINED_CHECKPOINT = os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "c_000.pth")  # 現在線上使用 (live) 的模型
+
+# ---- 雙模型 A/B：各自微調，只有 live 的那個把預測送給 Unity ----
+from collections import deque
+A_CHECKPOINT = NOW_TRAINED_CHECKPOINT  # A：預訓練模型（例如 22 通道）
+B_CHECKPOINT = os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "cB_000.pth")  # B：隨機初始化，不存在時自動產生
+LIVE_MODE = "A"  # --live_model：A / B / auto
+live_model = "A"  # 目前實際 live 的模型（auto 時會依表現切換）
+last_block_trials = None  # saveDataAsPtFromPointer 成功存檔時放入該 block 的 trial 時間與標籤；run_calibration 用完即清空
+prediction_logs = {"A": deque(maxlen=60000), "B": deque(maxlen=60000)}  # (time.time(), pred, prob_class1)
+prediction_log_lock = threading.Lock()
 
 # ---- Calibration Replay Buffer（跨多次 calibration 持久保存） ----
 # key 為類別 index (0, 1)，value 為 (x_tensor, y_tensor, weight) 的 list

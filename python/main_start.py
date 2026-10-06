@@ -1,7 +1,10 @@
+# python python/main_start.py --live_model auto   (A | B | auto, default A)
 import sys
+import argparse
 from datetime import datetime
 from functools import wraps
 import main.Utils.config as config
+import main.Utils.global_value as global_value
 from main.game_state import Game
 
 
@@ -54,6 +57,12 @@ def main_flow():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--live_model", choices=["A", "B", "auto"], default="A",
+                        help="哪個模型把預測送給 Unity；auto = 另一個模型連續 2 個 block trial accuracy 嚴格較高才切換")
+    args = parser.parse_args()
+    global_value.LIVE_MODE = args.live_model
+    global_value.live_model = "B" if args.live_model == "B" else "A"
     try:
         main_flow()
     except KeyboardInterrupt:

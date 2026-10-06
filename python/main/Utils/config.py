@@ -85,6 +85,12 @@ N_Class = 2  # left 1, right 0
 USE_MODEL = SCCNet
 LOAD_MODEL_PARAM = dict(samples=SAMPLE_RATE, channels=N_CHANNELS, n_classes=N_Class, sfreq=SAMPLE_RATE)
 verbose = False
+PREDICTION_LOG_OFFSET_S = float(eeg_cfg.get("prediction_log_offset_s", 0.47))  # END - 5th (brain) CUT, measured on run 35/s1/run1
+
+
+def channel_positions(n_chans):
+    """Row positions, inside the active channel list, of the n_chans-channel set (e.g. 22 inside 32)."""
+    return [channel_index.index(c) for c in CHANNEL_DEFINITIONS[str(n_chans)]]
 
 # --- 7. 遊戲設定 ---
 game_cfg = JSON_CONFIG.get("game_settings", {})

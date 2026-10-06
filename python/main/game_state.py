@@ -41,7 +41,7 @@ class GameState(ABC):
         game.saveDataAsPtFromPointer()  # game.save_data_as_pt()
 
         # 註解下面，因為後續加入睜眼閉眼任務各 10 秒，然後同步訓練任務，這邊註解，訓練需要加入 go_to_lobby
-        game.eeg_predictor.end_predict_eeg_thread()
+        game.end_predictors()
         # game.eeg_reader.end_read_eeg_thread()
         # game.unity_reader.stop_and_save_log()
 
@@ -52,7 +52,7 @@ class GameState(ABC):
         # game.print_and_record_csv_log_table(self.name)
         if stop_predict:
             game.saveDataAsPtFromPointer()  # game.save_data_as_pt()
-            game.eeg_predictor.end_predict_eeg_thread()
+            game.end_predictors()
 
         game.eeg_reader.end_read_eeg_thread()
         game.unity_reader.stop_and_save_log()
@@ -73,19 +73,18 @@ class LobbyState(GameState):
         global_value.runCount += 1
         print(f"\n{config.TAGS.INFO.value} [DEBUG] 目前 Run 編號: {global_value.runCount}")
         game.resetFilePointers()  # 新 run 重設 pointer
-        game.eeg_predictor.update_check_point(global_value.NOW_TRAINED_CHECKPOINT)  # default c_000
-        game.eeg_predictor.update_model()
+        game.reload_predictors()
         game.eeg_reader.start_read_eeg_thread()
         game.eeg_predictor.start_predict_eeg_thread()
+        game.eeg_predictor_b.start_predict_eeg_thread()
         game.unity_reader.start_write_log()
         print(f"\n{config.TAGS.INFO.value} 歡迎來到遊戲大廳！")
 
     def update(self, game):
         # select model
         if global_value.update_model:
-            game.eeg_predictor.update_check_point(global_value.unity_update_model_str)
-            game.eeg_predictor.update_model()
-            global_value.NOW_TRAINED_CHECKPOINT = global_value.unity_update_model_str
+            global_value.A_CHECKPOINT = global_value.unity_update_model_str  # 手動選的模型是 A 的新起點
+            game.reload_predictors()
             global_value.update_model = False
         if global_value.unity_marker_string_stage == config.GameSTATE.Calibration.value:
             game.change_state(CalibrationState())
@@ -141,8 +140,7 @@ class CalibrationState(GameState):
             game.ft_pipeline.run_calibration()
 
             # game.eeg_predictor.end_predict_eeg_thread()
-            game.eeg_predictor.update_check_point(global_value.NOW_TRAINED_CHECKPOINT)  # default c_000
-            game.eeg_predictor.update_model()
+            game.reload_predictors()
 
         if global_value.unity_marker_string_stage == config.GameSTATE.TRAIN.value:
             self.go_to_training(game)
@@ -194,8 +192,7 @@ class MIState(GameState):
             game.ft_pipeline.run_calibration()
 
             # game.eeg_predictor.end_predict_eeg_thread()
-            game.eeg_predictor.update_check_point(global_value.NOW_TRAINED_CHECKPOINT)  # default c_000
-            game.eeg_predictor.update_model()
+            game.reload_predictors()
 
 
 class Game:
@@ -210,7 +207,8 @@ class Game:
 
         self.unity_reader.setup_tcp_server(tcp_server)
 
-        self.eeg_predictor = EEGPredictor(tcp_server=tcp_server)  # csv
+        self.eeg_predictor = EEGPredictor(tcp_server=tcp_server, name="A", live=global_value.live_model == "A")  # csv
+        self.eeg_predictor_b = EEGPredictor(tcp_server=tcp_server, name="B", live=global_value.live_model == "B")
 
         self.ft_pipeline = EEGFineTunePipeline(tcp_server=tcp_server)
         self.train_pipeline = EEGTrainingPipeline(tcp_server=tcp_server)
@@ -220,6 +218,18 @@ class Game:
         self.logLinePointer = 0  # LOG 已讀行數
         self.set_global_model_name()
         self.state = LobbyState()
+
+    def reload_predictors(self):
+        """兩個 predictor 各載入自己最新的 checkpoint，並依 live_model 設定誰把預測送給 Unity"""
+        for predictor in (self.eeg_predictor, self.eeg_predictor_b):
+            predictor.update_check_point(getattr(global_value, f"{predictor.name}_CHECKPOINT"))
+            predictor.live = predictor.name == global_value.live_model
+            predictor.update_model()
+        global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
+
+    def end_predictors(self):
+        self.eeg_predictor.end_predict_eeg_thread()
+        self.eeg_predictor_b.end_predict_eeg_thread()
 
     def change_state(self, new_state):
         self.set_global_model_name()
@@ -329,6 +339,7 @@ class Game:
         dataName = rename_file_with_time(config.getRunPtFilename())
         global_value.train_np_data.append(dataName)
         torch.save({'x_data': xData, 'y_data': yData, 'failures': failuresData}, dataName)
+        global_value.last_block_trials = trials  # run_calibration 用來替 A/B 兩個模型計分
 
         print(f"{config.TAGS.INFO.value} [DEBUG] saveDataAsPtFromPointer: "
               f"已儲存 {dataName} (segments={len(loader.segments)})")

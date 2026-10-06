@@ -5,9 +5,12 @@ VR-BCI 線上微調與模型訓練模組 (EEG Training & Fine-Tuning Pipeline)
 
 import os
 import sys
+import csv
 import time
 import shutil
 import random
+import threading
+import traceback
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -35,6 +38,7 @@ import main.Utils.global_value as global_value
 from main.EEG.data_process_np import EEGDataLoader
 from main.EEG.MI_train import BraindecodeTrainer, OnlineCalibrationTrainer
 from main.Utils.some_functions import rename_file_with_time, get_next_version_path
+from main.Utils.trial_scoring import score_block
 
 
 class EEGSelfDataLoader:
@@ -236,8 +240,54 @@ def run_braindecode_training(model_class, dataset, dataset_valid, epochs=100, ba
     print(f"\n{config.TAGS.INFO.value} 訓練完成，最佳模型已複製至: {save_path}")
 
 
+class _ModelSlot:
+    """雙模型中的一個 (A 或 B)：各自的 checkpoint 鏈、trainer、replay buffer、暫存 checkpoint tag"""
+
+    def __init__(self, name, prefix, buffer, buffer_val, seed):
+        self.name, self.prefix, self.seed = name, prefix, seed
+        self.buffer, self.buffer_val = buffer, buffer_val
+        self.trainer = None
+        self.save_path = None
+        self.n_chans = config.N_CHANNELS
+        self.positions = list(range(config.N_CHANNELS))
+
+    @property
+    def base_path(self):  # 這個模型目前最新的 checkpoint，也是下一次微調的起點
+        return getattr(global_value, f"{self.name}_CHECKPOINT")
+
+    def init(self, batch_size, epochs, lr):
+        if os.path.exists(self.base_path):
+            self.n_chans = int(torch.load(self.base_path, map_location="cpu").get("n_chans", config.N_CHANNELS))
+        self.positions = config.channel_positions(self.n_chans)
+        self.trainer = OnlineCalibrationTrainer(
+            model_class=config.USE_MODEL,
+            model_kwargs=dict(config.LOAD_MODEL_PARAM, channels=self.n_chans),
+            batch_size=batch_size, num_epochs=epochs, lr=lr, ft=True,
+            tag=f"ft{self.name}", buffer=self.buffer, buffer_val=self.buffer_val, seed=self.seed
+        )
+
+    def finetune(self, train_data):
+        self.save_path = get_next_version_path(self.base_path, self.prefix)  # 每個 block 重新取，避免覆蓋上一個
+        self.trainer.load_checkpoint(self.base_path)
+
+        x = train_data['x_data'][:, self.positions, :]  # (trial, channel, sample) 取這個模型的通道子集
+        dataset = prepare_calibration_dataset([x], [train_data['y_data']], [train_data['failures']])
+        loss = self.trainer.online_train(dataset)
+        print(f"{config.TAGS.INFO.value} [{self.name}] 線上微調完成，最新 Loss: {loss:.4f}")
+
+        tag = self.trainer.tag
+        best_name = f"{tag}-best.pth" if config.adaption_use_val else f"{tag}-epoch{self.trainer.num_epochs - 1}.pth"
+        checkpoint = torch.load(os.path.join(config.EEG_CHECKPOINT_TMP_BASE_FILE, best_name), map_location="cpu")
+        checkpoint['n_chans'] = self.n_chans  # predictor 靠這個決定用哪些通道
+        torch.save(checkpoint, self.save_path)
+        setattr(global_value, f"{self.name}_CHECKPOINT", self.save_path)
+        print(f"{config.TAGS.INFO.value} [{self.name}] 校正微調完成，更新模型至: {self.save_path}")
+
+
 class EEGFineTunePipeline:
-    """線上 Calibration 快速微調 Pipeline（使用 Replay Buffer 增量學習）"""
+    """線上 Calibration 快速微調 Pipeline（Replay Buffer 增量學習）：A、B 兩個模型平行微調，只有 live 的送給 Unity"""
+
+    SWITCH_STREAK = 2  # auto：另一個模型連續 2 個 block 的 trial accuracy 嚴格較高才切換
 
     def __init__(self, tcp_server=None):
         self.batch_size = config.adaption_batch_size
@@ -249,23 +299,31 @@ class EEGFineTunePipeline:
         self.seed = 42
         self.ft = True
         self.tcp_server = tcp_server
-        self.trainer = None
-        self.save_path = global_value.NOW_TRAINED_CHECKPOINT
+        self.slots = {
+            "A": _ModelSlot("A", "c_", global_value.replay_buffer, global_value.replay_buffer_val, 42),
+            "B": _ModelSlot("B", "cB_", {0: [], 1: []}, {0: [], 1: []}, 43),
+        }
+        self.streak = 0
+        self.block = 0
 
     def init_pipeline(self):
-        """初始化在線微調器與 Checkpoint 路徑"""
-        self.trainer = OnlineCalibrationTrainer(
-            model_class=config.USE_MODEL,
-            model_kwargs=config.LOAD_MODEL_PARAM,
-            batch_size=self.batch_size,
-            num_epochs=self.epochs,
-            lr=self.lr,
-            ft=self.ft
-        )
-        self.save_path = get_next_version_path(global_value.NOW_TRAINED_CHECKPOINT)
+        """初始化兩個模型的在線微調器"""
+        for slot in self.slots.values():
+            slot.init(self.batch_size, self.epochs, self.lr)
 
     def run_calibration(self, seed=42):
-        if self.trainer is None:
+        trials, global_value.last_block_trials = global_value.last_block_trials, None
+        if not trials or not global_value.train_np_data:  # 這次沒有存到新資料（舊資料不重複訓練、不重複計分）
+            print(f"{config.TAGS.WARNING.value} 無新的校正資料，略過微調")
+        else:
+            self._calibrate(trials, seed)
+
+        if self.tcp_server:
+            time.sleep(0.5)
+            self.tcp_server.broadcast(config.CALIBRATION_FINISH_STR)
+
+    def _calibrate(self, trials, seed):
+        if any(slot.trainer is None for slot in self.slots.values()):
             self.init_pipeline()
 
         random.seed(seed)
@@ -274,39 +332,59 @@ class EEGFineTunePipeline:
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
 
-        name = "ft" if self.ft else "train"
-        if self.ft:
-            self.trainer.load_checkpoint(global_value.NOW_TRAINED_CHECKPOINT)
-
-        if not global_value.train_np_data:
-            print(f"{config.TAGS.WARNING.value} 無可用訓練資料 (train_np_data 為空)")
-            return
-
         latest_data_path = global_value.train_np_data[-1]
         print(f"{config.TAGS.INFO.value} 載入最新校正資料: {latest_data_path}")
         train_data = torch.load(latest_data_path, map_location="cpu")
 
-        dataset = prepare_calibration_dataset(
-            [train_data['x_data']],
-            [train_data['y_data']],
-            [train_data['failures']]
-        )
+        scores = score_block(trials)  # 微調前，用這個 block 的 live 預測替兩個模型計分
+        self._decide_live(scores)
 
-        loss = self.trainer.online_train(dataset)
-        print(f"{config.TAGS.INFO.value} 線上微調完成，最新 Loss: {loss:.4f}")
+        failed = []
 
-        if config.adaption_use_val:
-            best_loss_path = os.path.join(config.EEG_CHECKPOINT_TMP_BASE_FILE, f"{name}-best.pth")
+        def work(slot):
+            try:
+                slot.finetune(train_data)
+            except Exception:
+                failed.append(slot.name)
+                traceback.print_exc()
+
+        threads = [threading.Thread(target=work, args=(slot,)) for slot in self.slots.values()]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
+        self._log_block(scores, failed)
+
+    def _decide_live(self, scores):
+        if global_value.LIVE_MODE in ("A", "B"):
+            global_value.live_model = global_value.LIVE_MODE
+            return
+        acc = {n: (c / k if k else None) for n, (c, k) in scores.items()}
+        cur = global_value.live_model
+        other = "B" if cur == "A" else "A"
+        if acc[cur] is not None and acc[other] is not None and acc[other] > acc[cur]:
+            self.streak += 1
         else:
-            best_loss_path = os.path.join(config.EEG_CHECKPOINT_TMP_BASE_FILE, f"{name}-epoch{self.epochs - 1}.pth")
+            self.streak = 0
+        if self.streak >= self.SWITCH_STREAK:
+            global_value.live_model = other
+            self.streak = 0
+            print(f"{config.TAGS.INFO.value} auto：切換 live 模型 {cur} -> {other}")
 
-        shutil.copyfile(best_loss_path, self.save_path)
-        global_value.NOW_TRAINED_CHECKPOINT = self.save_path
-        print(f"\n{config.TAGS.INFO.value} 校正微調完成，更新主模型至: {self.save_path}")
-
-        if self.tcp_server:
-            time.sleep(0.5)
-            self.tcp_server.broadcast(config.CALIBRATION_FINISH_STR)
+    def _log_block(self, scores, failed):
+        self.block += 1
+        path = os.path.join(config.getRunDataDir(), "ab_blocks.csv")
+        new_file = not os.path.exists(path)
+        with open(path, "a", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            if new_file:
+                w.writerow(["block", "n_trials", "correct_A", "correct_B", "streak", "live", "ckpt_A", "ckpt_B", "failed"])
+            w.writerow([self.block, max(scores["A"][1], scores["B"][1]), scores["A"][0], scores["B"][0],
+                        self.streak, global_value.live_model, global_value.A_CHECKPOINT, global_value.B_CHECKPOINT,
+                        "".join(failed)])
+        print(f"{config.TAGS.INFO.value} block {self.block}: trial 正確數 A={scores['A']} B={scores['B']} live={global_value.live_model}")
 
 
 class EEGTrainingPipeline:

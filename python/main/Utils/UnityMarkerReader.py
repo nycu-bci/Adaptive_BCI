@@ -19,6 +19,7 @@ import main.Utils.LSL as LSL
 import re
 from main.Utils.some_functions import rename_file_with_time
 from main.Utils.TCPServer import TCPServer
+from main.Utils.trial_scoring import model_prediction_suffix
 import time
 
 
@@ -106,9 +107,16 @@ class UnityTCPReader:
                 except IndexError:
                     pass
 
+            line = msg
+            if m.re is pat and m.group(2).upper() == "END":  # 只在 END 行附加 A/B 模型在 END-0.47s 的 Unity 式投票結果
+                try:
+                    line = f"{msg} {model_prediction_suffix(float(m.group(3)))}"
+                except Exception as e:
+                    print(f"{config.TAGS.WARNING.value} MODEL_PREDICTION failed: {e}")
+
             if self.save_csv and self.csv_file:
                 try:
-                    self.csv_file.write(f"{msg}\n")
+                    self.csv_file.write(f"{line}\n")
                     self.csv_file.flush()  # 即時寫入
                 except Exception as e:
                     print(f"[CSV] Write failed: {e}")

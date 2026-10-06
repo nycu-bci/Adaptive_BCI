@@ -15,7 +15,7 @@ def rename_file_with_time(name):
     return f"{file_name}_{formatted_time}{file_extension}"
 
 
-def get_next_version_path(base_path):
+def get_next_version_path(base_path, prefix="c_"):
     """
     輸入預設路徑 (例如 .../c_000.pth)，
     如果該檔案存在，自動尋找下一個編號 (c_001.pth, c_002.pth...)
@@ -26,9 +26,7 @@ def get_next_version_path(base_path):
     # 2. 分離檔名與副檔名 (例如 name='c_000', ext='.pth')
     name, ext = os.path.splitext(filename)
 
-    # 設定前綴與初始計數
-    # 假設你的命名固定是 'c_' 開頭
-    prefix = "c_"
+    # 設定前綴與初始計數（A 用 'c_'，B 用 'cB_'，避免兩條 checkpoint 鏈互相覆蓋）
     counter = 0
 
     while True:
