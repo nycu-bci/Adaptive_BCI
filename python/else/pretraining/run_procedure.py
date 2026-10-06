@@ -42,13 +42,24 @@ MODELS = ["SCCNet", "ShallowFBCSPNet", "EEGNetv4"]
 ARCH_LRS = ["1e-3", "3e-4", "1e-4"]
 GRID_LRS = ["3e-3", "1e-3", "3e-4", "1e-4", "3e-5"]
 GRID_BS = [64, 128, 256]
-REGS = [dict(dropout=0.7), dict(wd="1e-3"), dict(wd="1e-2")]
+REG_DROPOUT = {"SCCNet": 0.7, "ShallowFBCSPNet": 0.7, "EEGNetv4": 0.5}   # 比各模型預設 (0.5 / 0.5 / 0.25) 高一階
+
+
+def regs_for(model):
+    return [dict(dropout=REG_DROPOUT[model]), dict(wd="1e-3"), dict(wd="1e-2")]
 STRIDES = [50, 250]
 
 
 def tag(s):
     do = "def" if s["dropout"] is None else s["dropout"]
     return f"{s['model']}_lr{s['lr']}_bs{s['bs']}_do{do}_wd{s['wd']}_st{s['stride']}_s{s['seed']}"
+
+
+def setting_from_tag(t):
+    """tag() 的反函數。"""
+    model, lr, bs, do, wd, st, seed = t.split("_")
+    return dict(model=model, lr=lr[2:], bs=int(bs[2:]), dropout=None if do[2:] == "def" else float(do[2:]),
+                wd=wd[2:], stride=int(st[2:]), seed=int(seed[1:]))
 
 
 def variant(s, **kw):
@@ -153,12 +164,99 @@ def brief(sc):
 
 
 # ---------------------------------------------------------------- 主流程
+def tune_stages(inc, proto, workers, save, prefix=""):
+    """stage 3-5 (lr × batch → 正則化前兩名 → stride)，從 inc 開始；回傳最後的贏家。"""
+    # stage 3: lr x batch on the winning model
+    grid = [variant(inc["setting"], lr=lr, bs=bs) for lr in GRID_LRS for bs in GRID_BS]
+    ensure(grid, proto, workers)
+    sc_grid = [score(s, proto) for s in grid]
+    winner, rows = decide(inc, sc_grid)
+    pool = {c["tag"]: c for c in sc_grid + [inc]}
+    runner_up = max((c for t, c in pool.items() if t != winner["tag"]), key=lambda c: c["val_mean"])
+    save(prefix + "stage3_lr_batch", dict(incumbent=brief(inc), all=[brief(x) for x in sc_grid], comparisons=rows,
+                                          winner=brief(winner), runner_up=brief(runner_up)))
+    inc, second = winner, runner_up
+
+    # stage 4: regularization on the top two
+    reg_list = regs_for(inc["setting"]["model"])
+    regs = [variant(b["setting"], **r) for b in (inc, second) for r in reg_list]
+    ensure(regs, proto, workers)
+    sc_reg = [score(s, proto) for s in regs]
+    winner, rows = decide(inc, sc_reg)
+    best_on = {b["tag"]: max(sc_reg[i * 3:(i + 1) * 3], key=lambda c: c["val_mean"])["tag"]
+               for i, b in enumerate((inc, second))}
+    save(prefix + "stage4_regularization", dict(incumbent=brief(inc), second=brief(second),
+                                                all=[brief(x) for x in sc_reg], comparisons=rows,
+                                                best_regularization_per_base=best_on, winner=brief(winner)))
+    inc = winner
+
+    # stage 5: stride (stride 50 doubles memory, so at most 2 in parallel)
+    strides = [variant(inc["setting"], stride=st) for st in STRIDES]
+    ensure(strides, proto, min(workers, 2))
+    sc_st = [score(s, proto) for s in strides]
+    winner, rows = decide(inc, sc_st)
+    save(prefix + "stage5_stride", dict(incumbent=brief(inc), all=[brief(x) for x in sc_st], comparisons=rows,
+                                        winner=brief(winner)))
+    return winner
+
+
+def train_final(inc, proto, save, logname, prefix=""):
+    """stage 6: 用全部 22 人訓練最終模型，epoch 數 = 5 個 fold 選到的 epoch 中位數。"""
+    s = inc["setting"]
+    n_ep = int(statistics.median(inc["epochs"]))
+    out = os.path.join(WEIGHTS, f"final_procedure_{tag(s)}_e{n_ep}.pth")
+    cmd = [PY, TRAIN, "--ids", ",".join(proto["subjects"]), "--no_val", "--model", s["model"],
+           "--stride", str(s["stride"]), "--epochs", str(n_ep), "--seed", str(s["seed"]), "--lr", s["lr"],
+           "--batch_size", str(s["bs"]), "--weight_decay", s["wd"], "--no_plot",
+           "--work_dir", os.path.join(EXP, ".work_final"), "--out", out, "--curve_dir", EXP]
+    if s["dropout"] is not None:
+        cmd += ["--dropout", str(s["dropout"])]
+    if not os.path.exists(out):
+        with open(os.path.join(EXP, logname), "w") as f:
+            if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=_python_dir).returncode:
+                raise SystemExit(f"❌ 最終模型訓練失敗 (看 {logname})")
+    save(prefix + "stage6_final", dict(winner=brief(inc), epochs=n_ep, model_file=out))
+
+
+def tune_other_model(model, proto, workers):
+    """對另一個架構跑同樣的 stage 3-5；起點 = 它在 stage 2 依驗證選出的最佳 lr。
+    調完後用同一條規則和 SCCNet 的最終設定比，通過才訓練它的最終模型。結果存 decisions_<model>.json。"""
+    main_dec = json.load(open(os.path.join(EXP, "decisions.json")))
+    dec_path = os.path.join(EXP, f"decisions_{model}.json")
+    decisions = {}
+
+    def save(stage, d):
+        decisions[stage] = d
+        json.dump(decisions, open(dec_path, "w"), indent=2, default=str)
+        log(f"[{model}] {stage}: winner {d['winner']['tag']} (val {d['winner']['val_mean'] * 100:.2f}%)")
+
+    log(f"=== tuning {model} start ===")
+    start = [variant(BASE, model=model, lr=lr) for lr in ARCH_LRS]
+    ensure(start, proto, workers)
+    inc = max((score(s, proto) for s in start), key=lambda c: c["val_mean"])
+    save("stage2_start", dict(winner=brief(inc), note="best of the stage-2 learning rates for this model"))
+    inc = tune_stages(inc, proto, workers, save)
+
+    sccnet = score(setting_from_tag(main_dec["stage6_final"]["winner"]["tag"]), proto)
+    diff, wins, ok = compare(inc, sccnet)
+    save("vs_sccnet", dict(sccnet=brief(sccnet), winner=brief(inc if ok else sccnet),
+                           comparison=dict(tag=inc["tag"], diff=diff, wins=wins, passed=ok)))
+    if ok:
+        train_final(inc, proto, save, f"final_model_{model}.log")
+    log(f"=== tuning {model} complete ===")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--dry_run", action="store_true")
+    ap.add_argument("--tune_model", default=None, choices=["EEGNetv4", "ShallowFBCSPNet"],
+                    help="對這個架構跑 stage 3-5，並和 SCCNet 最終設定比較 (結果存 decisions_<model>.json)")
     args = ap.parse_args()
     proto = json.load(open(os.path.join(EXP, "protocol.json")))
+    if args.tune_model:
+        tune_other_model(args.tune_model, proto, args.workers)
+        return
     dec_path = os.path.join(EXP, "decisions.json")
     decisions = {}
 
@@ -195,53 +293,8 @@ def main():
                                      winner=brief(winner)))
     inc = winner
 
-    # stage 3: lr x batch on the winning model
-    grid = [variant(inc["setting"], lr=lr, bs=bs) for lr in GRID_LRS for bs in GRID_BS]
-    ensure(grid, proto, args.workers)
-    sc_grid = [score(s, proto) for s in grid]
-    winner, rows = decide(inc, sc_grid)
-    pool = {c["tag"]: c for c in sc_grid + [inc]}
-    runner_up = max((c for t, c in pool.items() if t != winner["tag"]), key=lambda c: c["val_mean"])
-    save("stage3_lr_batch", dict(incumbent=brief(inc), all=[brief(x) for x in sc_grid], comparisons=rows,
-                                 winner=brief(winner), runner_up=brief(runner_up)))
-    inc, second = winner, runner_up
-
-    # stage 4: regularization on the top two
-    regs = [variant(b["setting"], **r) for b in (inc, second) for r in REGS]
-    ensure(regs, proto, args.workers)
-    sc_reg = [score(s, proto) for s in regs]
-    winner, rows = decide(inc, sc_reg)
-    best_on = {b["tag"]: max(sc_reg[i * 3:(i + 1) * 3], key=lambda c: c["val_mean"])["tag"]
-               for i, b in enumerate((inc, second))}
-    save("stage4_regularization", dict(incumbent=brief(inc), second=brief(second),
-                                       all=[brief(x) for x in sc_reg], comparisons=rows,
-                                       best_regularization_per_base=best_on, winner=brief(winner)))
-    inc = winner
-
-    # stage 5: stride (stride 50 doubles memory, so at most 2 in parallel)
-    strides = [variant(inc["setting"], stride=st) for st in STRIDES]
-    ensure(strides, proto, min(args.workers, 2))
-    sc_st = [score(s, proto) for s in strides]
-    winner, rows = decide(inc, sc_st)
-    save("stage5_stride", dict(incumbent=brief(inc), all=[brief(x) for x in sc_st], comparisons=rows,
-                               winner=brief(winner)))
-    inc = winner
-
-    # stage 6: final model on all 22 subjects, fixed epochs = median chosen epoch
-    s = inc["setting"]
-    n_ep = int(statistics.median(inc["epochs"]))
-    out = os.path.join(WEIGHTS, f"final_procedure_{tag(s)}_e{n_ep}.pth")
-    cmd = [PY, TRAIN, "--ids", ",".join(proto["subjects"]), "--no_val", "--model", s["model"],
-           "--stride", str(s["stride"]), "--epochs", str(n_ep), "--seed", str(s["seed"]), "--lr", s["lr"],
-           "--batch_size", str(s["bs"]), "--weight_decay", s["wd"], "--no_plot",
-           "--work_dir", os.path.join(EXP, ".work_final"), "--out", out, "--curve_dir", EXP]
-    if s["dropout"] is not None:
-        cmd += ["--dropout", str(s["dropout"])]
-    if not os.path.exists(out):
-        with open(os.path.join(EXP, "final_model.log"), "w") as f:
-            if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=_python_dir).returncode:
-                raise SystemExit("❌ 最終模型訓練失敗 (看 final_model.log)")
-    save("stage6_final", dict(winner=brief(inc), epochs=n_ep, model_file=out))
+    inc = tune_stages(inc, proto, args.workers, save)
+    train_final(inc, proto, save, "final_model.log")
     log("=== procedure complete ===")
 
 

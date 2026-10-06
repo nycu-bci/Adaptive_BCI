@@ -73,6 +73,15 @@ def test_fold_command():
     assert "--dropout" not in " ".join(rp.fold_cmd(rp.BASE, f, proto["subjects"], "/x"))
 
 
+def test_setting_from_tag_roundtrip():
+    for s in [rp.BASE, rp.variant(rp.BASE, model="EEGNetv4", lr="3e-4", bs=128, dropout=0.5, wd="1e-3", stride=50, seed=43)]:
+        assert rp.setting_from_tag(rp.tag(s)) == s
+
+
+def test_regs_per_model():
+    assert rp.regs_for("SCCNet")[0] == dict(dropout=0.7) and rp.regs_for("EEGNetv4")[0] == dict(dropout=0.5)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
