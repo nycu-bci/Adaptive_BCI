@@ -1,0 +1,382 @@
+<title>VR-BCI Pretraining Phase 1</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<style>
+/* Layout: one reading column, experiments as numbered dossiers (question → method → result → verdict); index table at the top links into them. */
+:root{
+  --ground:#f4f5f7; --surface:#fcfcfb; --ink:#11151a; --ink2:#47505c; --muted:#6f7783;
+  --hair:#e1e4e9; --axis:#c3c7cf; --chip:#eceff3; --band:#e6edf7;
+  --accent:#2a78d6; --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#c98a00;
+  --h0:#e8eef7; --h1:#cddcf1; --h2:#a9c5ea; --h3:#5d95dd; --h4:#2a6cc2; --hink:#ffffff;
+  --crit:#c23434; --good:#0a7d0a; --warn:#9a6700; --ring:#fcfcfb;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --ground:#0d1014; --surface:#151a20; --ink:#eef1f5; --ink2:#b7bec9; --muted:#8f97a3;
+    --hair:#262c34; --axis:#3a414b; --chip:#1e242c; --band:#18263a;
+    --accent:#4a93ea; --s1:#4a93ea; --s2:#e2672f; --s3:#22b583; --s4:#d9a21a;
+    --h0:#17202c; --h1:#1c2f48; --h2:#24467a; --h3:#2f68b5; --h4:#4a93ea; --hink:#ffffff;
+    --crit:#ef7171; --good:#2fbf4a; --warn:#e0a92a; --ring:#151a20;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --ground:#0d1014; --surface:#151a20; --ink:#eef1f5; --ink2:#b7bec9; --muted:#8f97a3;
+  --hair:#262c34; --axis:#3a414b; --chip:#1e242c; --band:#18263a;
+  --accent:#4a93ea; --s1:#4a93ea; --s2:#e2672f; --s3:#22b583; --s4:#d9a21a;
+  --h0:#17202c; --h1:#1c2f48; --h2:#24467a; --h3:#2f68b5; --h4:#4a93ea; --hink:#ffffff;
+  --crit:#ef7171; --good:#2fbf4a; --warn:#e0a92a; --ring:#151a20;
+}
+body{background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:15.5px;line-height:1.6;}
+.wrap{max-width:1040px;margin:0 auto;padding-inline:20px;padding-block:40px 80px;display:flex;flex-direction:column;gap:60px;}
+header{display:flex;flex-direction:column;gap:14px;}
+.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);}
+h1{font-size:clamp(28px,4.2vw,40px);line-height:1.12;font-weight:600;margin:0;text-wrap:balance;letter-spacing:-.01em;}
+h2{font-size:23px;line-height:1.25;font-weight:600;margin:0;text-wrap:balance;}
+h3{font-size:17.5px;line-height:1.35;font-weight:600;margin:0;text-wrap:balance;}
+h4{font-size:12px;font-family:var(--mono);font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0;}
+.secno{font-family:var(--mono);font-weight:500;color:var(--muted);margin-right:10px;font-size:.8em;}
+p{margin:0;max-width:72ch;}
+.lede{font-size:17px;color:var(--ink2);max-width:68ch;}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-family:var(--mono);font-size:12.5px;color:var(--ink2);}
+.meta b{font-weight:500;color:var(--ink);}
+section{display:flex;flex-direction:column;gap:18px;}
+.exp{display:flex;flex-direction:column;gap:12px;padding-top:22px;border-top:1px solid var(--hair);}
+.exp-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 14px;}
+.qmr{display:grid;grid-template-columns:110px minmax(0,1fr);gap:10px 18px;max-width:86ch;}
+.qmr>div{min-width:0;}
+@media (max-width:640px){.qmr{grid-template-columns:1fr;gap:2px;} .qmr h4{margin-top:8px;}}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13.5px;padding-top:4px;}
+nav.toc a{color:var(--ink2);text-decoration:none;border-bottom:1px solid var(--hair);}
+nav.toc a:hover,nav.toc a:focus-visible{color:var(--accent);border-color:var(--accent);}
+a{color:var(--accent);}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px;}
+code,.mono{font-family:var(--mono);font-size:.88em;}
+code{background:var(--chip);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere;}
+ul,ol{margin:0;padding-left:1.25em;max-width:72ch;display:flex;flex-direction:column;gap:8px;}
+li::marker{color:var(--muted);}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--hair);border:1px solid var(--hair);border-radius:10px;overflow:hidden;}
+.tile{background:var(--surface);padding:18px 18px 16px;display:flex;flex-direction:column;gap:6px;}
+.tile .v{font-size:31px;font-weight:600;line-height:1.05;letter-spacing:-.01em;font-variant-numeric:tabular-nums;}
+.tile .v small{font-size:15px;font-weight:500;color:var(--ink2);margin-left:4px;}
+.tile .k{font-size:13px;color:var(--ink2);line-height:1.4;}
+@media (max-width:760px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr));}}
+.findings{counter-reset:f;list-style:none;padding:0;gap:14px;max-width:80ch;}
+.findings li{display:grid;grid-template-columns:28px 1fr;gap:4px;}
+.findings li::before{counter-increment:f;content:counter(f);font-family:var(--mono);font-size:13px;color:var(--muted);padding-top:2px;}
+.findings b{font-weight:600;}
+.panel{background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:18px 18px 14px;display:flex;flex-direction:column;gap:12px;}
+.figcap{display:flex;flex-direction:column;gap:4px;}
+.figcap .fn{font-family:var(--mono);font-size:12px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;}
+.figcap .ft{font-weight:600;font-size:15px;}
+.figcap .fd{font-size:13.5px;color:var(--ink2);max-width:82ch;}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--ink2);}
+.legend span{display:inline-flex;align-items:center;gap:6px;}
+.sw{width:10px;height:10px;border-radius:50%;display:inline-block;}
+.sw.s1{background:var(--s1);} .sw.s2{background:var(--s2);} .sw.s3{background:var(--s3);} .sw.s4{background:var(--s4);}
+.sw.sq{border-radius:2px;}
+.sw.bar{width:16px;height:3px;border-radius:0;background:var(--ink);}
+.sw.line{width:18px;height:0;border-radius:0;border-top:1.5px dashed var(--muted);}
+.chart{overflow-x:auto;}
+.chart svg{display:block;width:100%;min-width:600px;height:auto;font-family:var(--sans);}
+.copyhint{font-size:12.5px;color:var(--muted);}
+svg .grid{stroke:var(--hair);stroke-width:1;}
+svg .tick{fill:var(--muted);font-size:11.5px;font-family:var(--mono);}
+svg .lab{fill:var(--ink2);font-size:12.5px;}
+svg .lab.b{fill:var(--ink);font-weight:600;}
+svg .ref{stroke:var(--muted);stroke-width:1.2;stroke-dasharray:4 4;}
+svg .refsolid{stroke:var(--s1);stroke-width:1.5;}
+svg .reftxt{fill:var(--muted);font-size:11.5px;}
+svg .band{fill:var(--band);}
+svg .d1{fill:var(--s1);stroke:var(--ring);stroke-width:2;}
+svg .d2{fill:var(--s2);stroke:var(--ring);stroke-width:2;}
+svg .d3{fill:var(--s3);stroke:var(--ring);stroke-width:2;}
+svg .d4{fill:var(--s4);stroke:var(--ring);stroke-width:2;}
+svg .w1{stroke:var(--s1);stroke-width:2;fill:none;} svg .w2{stroke:var(--s2);stroke-width:2;fill:none;}
+svg .w3{stroke:var(--s3);stroke-width:2;fill:none;} svg .w4{stroke:var(--s4);stroke-width:2;fill:none;}
+svg .g1{fill:var(--s1);} svg .g2{fill:var(--s2);} svg .g3{fill:var(--s3);} svg .g4{fill:var(--s4);}
+svg .tmark{fill:var(--ink);}
+svg .heat.h0{fill:var(--h0);} svg .heat.h1{fill:var(--h1);} svg .heat.h2{fill:var(--h2);} svg .heat.h3{fill:var(--h3);} svg .heat.h4{fill:var(--h4);}
+svg .cellv{fill:var(--ink);font-size:14px;font-weight:600;font-family:var(--mono);}
+svg .cells{fill:var(--ink2);font-size:11px;font-family:var(--mono);}
+svg .cellv.hi,svg .cells.hi{fill:var(--hink);}
+.tbl{overflow-x:auto;border:1px solid var(--hair);border-radius:10px;background:var(--surface);}
+table{border-collapse:collapse;width:100%;font-size:13.5px;}
+th,td{padding:7px 12px;text-align:left;border-bottom:1px solid var(--hair);vertical-align:top;}
+tr:last-child td{border-bottom:0;}
+th{font-weight:500;color:var(--ink2);font-size:12.5px;white-space:nowrap;background:var(--surface);}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;font-family:var(--mono);font-size:12.8px;white-space:nowrap;}
+td .muted,.muted{color:var(--muted);}
+.crit{color:var(--crit);} .good{color:var(--good);}
+tr.base td{background:var(--chip);}
+tr.grp td{font-weight:600;color:var(--ink);padding-top:12px;}
+.index td:first-child{white-space:nowrap;font-family:var(--mono);font-size:12.5px;color:var(--muted);}
+.index td:nth-child(2) a{font-weight:500;text-decoration:none;border-bottom:1px solid var(--hair);}
+.index td:nth-child(2) a:hover{border-color:var(--accent);}
+details{display:flex;flex-direction:column;gap:10px;}
+details summary{cursor:pointer;font-size:13px;color:var(--ink2);width:max-content;max-width:100%;}
+details[open] summary{margin-bottom:10px;}
+.note{font-size:13.5px;color:var(--ink2);border-left:2px solid var(--axis);padding-left:12px;max-width:80ch;}
+.pill{display:inline-block;font-family:var(--mono);font-size:11.5px;padding:1px 8px;border-radius:999px;background:var(--chip);color:var(--ink2);white-space:nowrap;}
+.pill.main{color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:transparent;}
+.pill.support{color:var(--good);}
+.pill.superseded{color:var(--muted);text-decoration:line-through;text-decoration-thickness:1px;}
+.pill.paused{color:var(--warn);}
+.pill.check{color:var(--ink2);}
+dl.defs{display:grid;grid-template-columns:max-content 1fr;gap:10px 22px;margin:0;max-width:88ch;}
+dl.defs dt{font-weight:600;font-size:14.5px;}
+dl.defs dd{margin:0;color:var(--ink2);font-size:14.5px;min-width:0;}
+@media (max-width:640px){dl.defs{grid-template-columns:1fr;gap:2px 0;} dl.defs dd{margin-bottom:10px;}}
+.issues{list-style:none;padding:0;gap:0;max-width:none;border:1px solid var(--hair);border-radius:10px;background:var(--surface);}
+.issues li{display:grid;grid-template-columns:120px minmax(0,1fr);gap:6px 18px;padding:14px 16px;border-bottom:1px solid var(--hair);}
+.issues li:last-child{border-bottom:0;}
+.issues .sev{font-family:var(--mono);font-size:12px;color:var(--ink2);padding-top:2px;}
+.issues .sev.hi{color:var(--crit);} .issues .sev.ok{color:var(--good);}
+.issues h5{margin:0 0 4px;font-size:14.5px;font-weight:600;}
+.issues p{font-size:14px;color:var(--ink2);}
+@media (max-width:640px){.issues li{grid-template-columns:1fr;}}
+.steps{counter-reset:s;list-style:none;padding:0;gap:14px;max-width:82ch;}
+.steps li{display:grid;grid-template-columns:34px 1fr;gap:2px 8px;}
+.steps li::before{counter-increment:s;content:counter(s);grid-row:span 2;font-family:var(--mono);font-size:13px;width:24px;height:24px;border-radius:50%;background:var(--chip);color:var(--ink);display:flex;align-items:center;justify-content:center;}
+.steps span{color:var(--ink2);font-size:14.5px;}
+footer{font-size:12.5px;color:var(--muted);font-family:var(--mono);display:flex;flex-direction:column;gap:4px;}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;}}
+html{scroll-behavior:smooth;}
+:target{scroll-margin-top:16px;}
+</style>
+
+<div class="wrap">
+<header>
+  <div class="eyebrow">VR motor-imagery BCI · Offline pretraining · Phase 1 report · updated 6 Oct 2026</div>
+  <h1>Cross-subject pretraining for the 22-channel decoder</h1>
+  <p class="lede">Phase 1 asks how well a model trained on past participants decodes the motor imagery of someone it has never seen, and which training recipe is best for that. This report lists every experiment run from 24 September to 5 October 2026, explains how each one worked, and ends with the recipe and model chosen by a strict, leak-free procedure.</p>
+  <div class="meta">
+    <span><b>22</b> subjects (37, 45 excluded)</span><span><b>22</b> EEG channels</span><span><b>2</b> classes, chance 50%</span><span>scripts in <b>python/else/pretraining/</b></span><span>results in <b>Aden/pretrained_result/experiments/</b></span>
+  </div>
+  <nav class="toc" aria-label="Sections">
+    <a href="#summary">Summary</a><a href="#index">All experiments</a><a href="#setup">Setup</a><a href="#procedure">Strict procedure</a><a href="#grouppool">Training pool</a><a href="#s44">Subject 44</a><a href="#redo">Phase 1 redo</a><a href="#history">First round</a><a href="#phase2">Phase 2</a><a href="#issues">Issues</a><a href="#next">Next steps</a><a href="#appendix">Appendix</a>
+  </nav>
+</header>
+
+<section id="summary" aria-labelledby="h-summary">
+  <h2 id="h-summary"><span class="secno">1</span>Summary</h2>
+  <div class="tiles">
+    <div class="tile"><div class="v">{{WIN_TEST}}%</div><div class="k">Window accuracy on a never-seen subject, strict procedure, 22 test subjects.</div></div>
+    <div class="tile"><div class="v">{{WIN_TRIAL}}%</div><div class="k">Trial accuracy (majority vote of a trial's 16 windows), same model and subjects.</div></div>
+    <div class="tile"><div class="v">0<small>of {{N_SET}}</small></div><div class="k">Settings that beat the baseline recipe under the agreed rule.</div></div>
+    <div class="tile"><div class="v">{{FINAL_EP}}<small>epochs</small></div><div class="k">Final model: SCCNet, lr 1e-3, batch 64, trained on all 22 subjects.</div></div>
+  </div>
+  <ol class="findings">
+    <li><span><b>A new person should expect about 58% per window and 62% per trial.</b> The strict procedure scored every subject once, as a test subject never used for any choice: {{WIN_TEST}}% window, {{WIN_TRIAL}}% trial. HIGH performers reach {{T_HIGH}}%, LOW performers {{T_LOW}}%.</span></li>
+    <li><span><b>No training setting moved that ceiling.</b> Three architectures, 15 learning-rate and batch combinations, dropout, weight decay and three strides all stayed within 0.5 points of the baseline on validation. The seed-to-seed spread is {{SD_VAL}} points on validation and {{SD_TEST}} on test, so the 0.5-point threshold sits above the noise.</span></li>
+    <li><span><b>Train on everyone.</b> In a separate leave-one-subject-out experiment, training on all other subjects beat training only on high performers, only on low performers, or on random subsets of the same size, by 2.6 to 5.2 points at every learning rate. High performers are no better training data than random people.</span></li>
+    <li><span><b>The model learns what transfers in 1 to 3 epochs, then overfits to the training subjects.</b> Validation loss is lowest at epochs 1–3 in almost every run and rises after that, while training accuracy keeps climbing.</span></li>
+    <li><span><b>Earlier numbers were in the same range but less trustworthy.</b> Older runs mixed protocols, used 1 to 7 subjects, or let the scored subjects choose the epoch. Their conclusions are kept below as history, and the strict procedure replaces every decision they informed.</span></li>
+  </ol>
+  <p class="note">Consequence for the product: pretraining alone gives a new user about 58–62%. Reaching controllable accuracy needs data from that user, which is what calibration (Phase 2) is for.</p>
+</section>
+
+<section id="index" aria-labelledby="h-index">
+  <h2 id="h-index"><span class="secno">2</span>All experiments</h2>
+  <p>Every experiment in the order it was run. Click a name to jump to how it was done and what it found. The status says whether a result still informs a decision.</p>
+  <div class="tbl index"><table>
+    <thead><tr><th>Dates</th><th>Experiment</th><th>Question</th><th>Result</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>24–25 Sep</td><td><a href="#h1">Pipeline check</a></td><td>Can the pipeline learn one person?</td><td>Subject 44: 87.5% on session 2</td><td>{{PILL_check}}</td></tr>
+      <tr><td>25 Sep</td><td><a href="#h2">Pool-size ladder</a></td><td>How does accuracy change as subjects are added?</td><td>85.4% at 2 subjects → 57.5% at 22 (session split)</td><td>{{PILL_history}}</td></tr>
+      <tr><td>25–26 Sep</td><td><a href="#h3">8th subject and seeds</a></td><td>Is one bad subject to blame?</td><td>Any 8th subject gives ~68%</td><td>{{PILL_history}}</td></tr>
+      <tr><td>26 Sep</td><td><a href="#h4">Leave-one-out, good pool</a></td><td>How well is a stranger decoded?</td><td>64.6% on 7 good subjects</td><td>{{PILL_history}}</td></tr>
+      <tr><td>26 Sep</td><td><a href="#h5">Stride and best epoch</a></td><td>Is best epoch = 1 a bug?</td><td>No; stride 100 best</td><td>{{PILL_superseded}}</td></tr>
+      <tr><td>26–27 Sep</td><td><a href="#h6">Optimizer knobs</a></td><td>Do β₁, weight decay, dropout help?</td><td>All within noise</td><td>{{PILL_superseded}}</td></tr>
+      <tr><td>27 Sep</td><td><a href="#h7">Euclidean alignment</a></td><td>Does per-subject whitening help?</td><td>Worse for 7 of 7 (−2.35)</td><td>{{PILL_history}}</td></tr>
+      <tr><td>27–28 Sep</td><td><a href="#h8">AdaBN</a></td><td>Does re-estimating BatchNorm help?</td><td>+0.69 / −0.37, within noise</td><td>{{PILL_history}}</td></tr>
+      <tr><td>28 Sep</td><td><a href="#h9">Architectures (3 subjects)</a></td><td>Is SCCNet the right model?</td><td>SCCNet best on average</td><td>{{PILL_superseded}}</td></tr>
+      <tr><td>28 Sep</td><td><a href="#h10">Full coverage</a></td><td>Stranger accuracy over all 22?</td><td>56.9 ± 6.5%</td><td>{{PILL_superseded}}</td></tr>
+      <tr><td>28 Sep</td><td><a href="#h11">Seen vs unseen</a></td><td>Does seeing a person's session 1 help?</td><td>+0.76 in a 22-subject pool</td><td>{{PILL_history}}</td></tr>
+      <tr><td>28–29 Sep</td><td><a href="#phase2">Phase 2 calibration simulation</a></td><td>Does pretraining help during calibration?</td><td>+3.5 points in run 1 only</td><td>{{PILL_paused}}</td></tr>
+      <tr><td>30 Sep–1 Oct</td><td><a href="#redo">Phase 1 redo</a></td><td>Best lr, batch, regularization, stride on 22?</td><td>All within 1 point (57.6% best)</td><td>{{PILL_superseded}}</td></tr>
+      <tr><td>4 Oct</td><td><a href="#grouppool">Training-pool experiment</a></td><td>Train on high performers, or on everyone?</td><td>Everyone wins (57.4% vs 54.7%)</td><td>{{PILL_support}}</td></tr>
+      <tr><td>5 Oct</td><td><a href="#s44">Subject 44 diagnosis</a></td><td>Why did 44 drop from 73.6% to 58.0%?</td><td>Choice of training subjects</td><td>{{PILL_support}}</td></tr>
+      <tr><td>5 Oct</td><td><a href="#procedure">Strict procedure, stages 1–6</a></td><td>Which recipe, chosen without any leak?</td><td>Baseline kept at every stage; {{WIN_TEST}}% / {{WIN_TRIAL}}%</td><td>{{PILL_main}}</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Superseded: answered again, properly, by a later experiment. History: kept for context, never repeated under the strict protocol (adaptation methods were dropped from the procedure). Supporting: run with a clean protocol and used for one decision.</p>
+</section>
+
+<section id="setup" aria-labelledby="h-setup">
+  <h2 id="h-setup"><span class="secno">3</span>Setup</h2>
+  <dl class="defs">
+    <dt>Data</dt><dd><code>python/Aden/data_np/DATA_Cygnus</code>. 22 subjects after excluding 37 and 45, two sessions each, about 7 runs per session of 40 trials (303 runs, 12,120 trials). Binary motor imagery, balanced classes.</dd>
+    <dt>Windows</dt><dd>Each 4-second trial (2,000 samples at 500 Hz) is cut into 1-second windows (500 samples) every 100 samples, giving 16 windows per trial. Each window gets a common average reference and a 4th-order 1–40 Hz Butterworth band-pass applied forward and backward. This matches the live system.</dd>
+    <dt>Model</dt><dd>SCCNet (<code>main/EEG/models.py</code>, 22,852 parameters) unless stated. Adam, β = (0.5, 0.999), cross-entropy, seed 42.</dd>
+    <dt>Early stopping</dt><dd>After every epoch the model is scored on the validation subjects. The epoch with the lowest validation loss is kept, and training stops after 15 epochs without improvement (20 in earlier experiments).</dd>
+    <dt>Scores</dt><dd><b>Window accuracy</b>: each 1-second window is classified on its own. <b>Trial accuracy</b>: the 16 windows of a trial vote, ties go to the class with the higher mean probability. Means are averaged per subject, so every subject counts equally.</dd>
+  </dl>
+  <h3>Three kinds of subjects in a run</h3>
+  <p>Every cross-subject run splits people into roles. Mixing up the roles caused the main problems in this phase.</p>
+  {{ROLES}}
+  <p>A <b>leak</b> happens when a subject whose accuracy is reported also helped choose something, such as the epoch. The model was then partly picked to suit that person, so their score is slightly optimistic. Only the strict procedure and the training-pool experiment keep test subjects fully separate.</p>
+</section>
+
+<section id="procedure" aria-labelledby="h-procedure">
+  <h2 id="h-procedure"><span class="secno">4</span>Strict procedure <span class="pill main">Main result</span></h2>
+  <div class="qmr">
+    <h4>Question</h4><div><p>Which model and training settings give the best accuracy on a new person, when every choice is made without looking at the people we report on?</p></div>
+    <h4>Method</h4><div><ul>
+      <li><b>Fixed splits for every stage.</b> The 22 subjects are split into 5 test folds; each subject is a test subject exactly once. In each fold, 3 validation subjects are drawn at random from the remaining 17–18 (fixed seed, no subject validates twice), and the other 14–15 train. The same splits are used in every stage, so all settings are compared on identical people. Saved in <code>procedure/protocol.json</code>.</li>
+      <li><b>Decisions on validation only.</b> A setting replaces the current best only if its validation accuracy is at least 0.5 points higher <i>and</i> it is better for at least 10 of the 15 validation subjects. Otherwise the current best stays. Test accuracy is recorded for every setting but never used to choose.</li>
+      <li><b>Stages in a fixed order</b>, each starting from the previous winner: 1 baseline with 3 seeds (measures noise) → 2 architecture, each model at its own best learning rate → 3 learning rate × batch size → 4 regularization on the top two settings (checks for interactions) → 5 stride → 6 final model on all 22 subjects. The training pool (all subjects) comes from the <a href="#grouppool">training-pool experiment</a>; adaptation methods were left out.</li>
+      <li><b>Automatic.</b> <code>run_procedure.py</code> ran all stages and applied the rule itself, so no human choice entered between stages. {{N_RUNS}} training runs, 5 Oct 19:21–22:50, no failures.</li>
+    </ul></div>
+    <h4>Result</h4><div><p>The baseline (SCCNet, lr 1e-3, batch 64, default dropout, no weight decay, stride 100) was kept at every stage. Its validation accuracy is {{WIN_VAL}}%; on the 22 test subjects it scores <b>{{WIN_TEST}}%</b> per window and <b>{{WIN_TRIAL}}%</b> per trial.</p></div>
+  </div>
+
+  <div class="panel">
+    <div class="figcap"><span class="fn">Figure 1</span><span class="ft">Validation accuracy of every setting, by stage</span><span class="fd">Each dot is one setting (mean over the 15 validation subjects). Blue is the baseline. To win, a setting had to reach the dashed line and be better for at least 10 of 15 validation subjects; none did. Hover a dot for its settings and test score.</span></div>
+    <div class="legend"><span><i class="sw s1"></i>Baseline recipe</span><span><i class="sw s2"></i>Challenger</span><span><i class="sw line"></i>Baseline + 0.5 points</span></div>
+    <div class="chart">{{F1}}</div>
+    <p class="copyhint">PNG copies of every figure, for slides: <code>procedure/figures/</code>.</p>
+  </div>
+
+  <div class="exp" id="p1">
+    <div class="exp-head"><h3>Stage 1 · Baseline and noise</h3></div>
+    <p>The baseline was trained with three seeds to measure how much results move by chance alone. Validation varies by {{SD_VAL}} points (sd) and test by {{SD_TEST}}, so a 0.5-point difference is larger than seed noise.</p>
+    {{S1}}
+  </div>
+  <div class="exp" id="p2">
+    <div class="exp-head"><h3>Stage 2 · Architecture</h3></div>
+    <p>SCCNet, ShallowFBCSPNet and EEGNetv4 were each trained at lr 1e-3, 3e-4 and 1e-4 (batch 64), so each model is judged at its own best learning rate. ATCNet and EEGConformer were dropped: ATCNet trains about 45× slower than SCCNet, and EEGConformer was worst in the first round. EEGNetv4 came closest (−0.16 points, better for 7 of 15).</p>
+    {{S2}}
+  </div>
+  <div class="exp" id="p3">
+    <div class="exp-head"><h3>Stage 3 · Learning rate × batch size</h3></div>
+    <p>Fifteen combinations on SCCNet. All of them fall within one point on validation. lr 3e-3 with batch 256 had the highest validation mean but only by 0.03 points and for 8 of 15 subjects, so the baseline stayed. It went on to stage 4 as runner-up.</p>
+    <div class="panel">
+      <div class="figcap"><span class="fn">Figure 2</span><span class="ft">Validation accuracy for each learning rate and batch size</span><span class="fd">Darker means higher validation accuracy (range of this grid only). The star marks the kept setting. Test accuracy is shown under each value for reference.</span></div>
+      <div class="chart">{{F2}}</div>
+    </div>
+    <details><summary>Show all 15 settings with the rule applied</summary>{{S3}}</details>
+  </div>
+  <div class="exp" id="p4">
+    <div class="exp-head"><h3>Stage 4 · Regularization, on the top two settings</h3></div>
+    <p>Dropout 0.7, weight decay 1e-3 and weight decay 1e-2 were tried on both the winner and the runner-up from stage 3. Testing on two bases checks whether a different learning rate would have needed different regularization. Best variant per base: {{INTER}}. None passed; the best came within 0.05 points.</p>
+    {{S4}}
+  </div>
+  <div class="exp" id="p5">
+    <div class="exp-head"><h3>Stage 5 · Stride</h3></div>
+    <p>Stride 50 (31 windows per trial) and stride 250 (7 windows) against the stride-100 baseline. More overlapping windows did not help, and fewer did not hurt much.</p>
+    {{S5}}
+  </div>
+  <div class="exp" id="p6">
+    <div class="exp-head"><h3>Stage 6 · Final model</h3></div>
+    <p>The winning recipe was trained on all 22 subjects with no validation set, for {{FINAL_EP}} epochs (the median of the epochs chosen in the five folds: {{WIN_EPOCHS}}). File: <code>Aden/pretrained_result/model_weights/{{FINAL_FILE}}</code>. It loads into the live <code>SCCNet</code> class. Its expected accuracy on a new person is the test result above, since a model trained on everyone cannot be tested on anyone unseen.</p>
+    <div class="panel">
+      <div class="figcap"><span class="fn">Figure 3</span><span class="ft">Final recipe on each test subject</span><span class="fd">Bars are window accuracy; the black tick is trial accuracy. Colors show each subject's performance group from the training-pool experiment.</span></div>
+      <div class="legend"><span><i class="sw sq s1"></i>HIGH (both sessions above median)</span><span><i class="sw sq s2"></i>LOW (both below)</span><span><i class="sw sq s3"></i>LH (low s1 → high s2)</span><span><i class="sw sq s4"></i>HL (high s1 → low s2)</span><span><i class="sw bar"></i>Trial accuracy</span></div>
+      <div class="chart">{{F4}}</div>
+    </div>
+    <p class="note">Folds and validation subjects used in every stage:</p>
+    {{FOLDS}}
+  </div>
+</section>
+
+<section id="grouppool" aria-labelledby="h-gp">
+  <h2 id="h-gp"><span class="secno">5</span>Training-pool experiment <span class="pill support">Supporting</span></h2>
+  <div class="qmr">
+    <h4>Question</h4><div><p>Should the model be trained on high-performing subjects only, or on everyone? A new user's own group is unknown before they are recorded, so the useful question is which training subjects make the best single model.</p></div>
+    <h4>Method</h4><div><ul>
+      <li><b>Groups.</b> Each subject's own within-subject accuracy per session (22 channels, 4-fold cross-validation inside the session) was split at the session median ({{MED1}} for s1, {{MED2}} for s2).</li>
+      <li><b>Leave one subject out.</b> Each of the 22 subjects took a turn as the test subject. For each, four kinds of training pool were built from the other 21: ALL, HIGH only, LOW only, and three RANDOM pools of the same size as HIGH. Two validation subjects from each pool chose the epoch, and the test subject was scored once.</li>
+      <li>Five learning rates per pool, batch 64, patience 20: 660 runs (4 Oct, 00:32–09:33).</li>
+    </ul></div>
+    <h4>Result</h4><div><p>ALL wins at every learning rate. HIGH is no better than RANDOM pools of the same size (−0.3 to +0.3 points, better for 10–11 of 22 subjects). Even high performers are decoded best by the ALL pool. The procedure therefore trains on all subjects. Group membership:</p></div>
+  </div>
+  {{GROUPS}}
+  <div class="panel">
+    <div class="figcap"><span class="fn">Figure 4</span><span class="ft">Accuracy on the unseen test subject, by training pool</span><span class="fd">Mean window accuracy over the 22 test subjects. RANDOM is the mean of three random pools the size of HIGH.</span></div>
+    <div class="legend"><span><i class="sw s1"></i>ALL (19 training subjects)</span><span><i class="sw s2"></i>HIGH</span><span><i class="sw s4"></i>RANDOM</span><span><i class="sw s3"></i>LOW</span></div>
+    <div class="chart">{{F3}}</div>
+  </div>
+  {{GPT}}
+  <p class="note">This experiment uses a different protocol from the strict procedure (one test subject per run, two validation subjects per pool), so its numbers are not compared directly with the procedure's. It is carried over for one decision only, the training pool, because the same question cannot be tested well inside fixed 5-fold splits: HIGH and LOW pools would shrink to 3–5 training subjects. Per-run learning curves: <code>group_pool/&lt;pool&gt;_lr&lt;lr&gt;/test&lt;id&gt;.png</code>.</p>
+</section>
+
+<section id="s44" aria-labelledby="h-s44">
+  <h2 id="h-s44"><span class="secno">6</span>Subject 44 diagnosis <span class="pill support">Supporting</span></h2>
+  <div class="qmr">
+    <h4>Question</h4><div><p>An early run trained on 6 good subjects reached 73.6% on subject 44, while the HIGH pool in the training-pool experiment reached only 58.0%. Why?</p></div>
+    <h4>Method</h4><div><p>The two runs differed in three ways at once: training subjects, who chose the epoch, and batch size. Each factor was changed alone in short reruns on subject 44 (seed 42).</p></div>
+    <h4>Result</h4><div><p>The training subjects decide it. With four training subjects, {50, 54, 69, 70} gives 74.5% but {41, 50, 64, 69} gives 58.0%. Letting 44 choose the epoch made no difference here, and batch size changed it by 3.4 points. A subject who decodes well on their own is not necessarily useful training data for someone else. This one subject, one seed result explains why the averaged pool results look the way they do.</p></div>
+  </div>
+  {{S44}}
+</section>
+
+<section id="redo" aria-labelledby="h-redo">
+  <h2 id="h-redo"><span class="secno">7</span>Phase 1 redo <span class="pill superseded">Superseded</span></h2>
+  <div class="qmr">
+    <h4>Question</h4><div><p>On all 22 subjects instead of a handful, which learning rate, batch size, regularization and stride work best?</p></div>
+    <h4>Method</h4><div><p>The same 5 folds; in each fold the 4–5 held-out subjects were the validation set, which both chose the epoch and was scored. Eight lr × batch settings, then dropout, weight decay, β₁ and stride on top of the best, seed 42, patience 20, 70 runs (30 Sep–1 Oct).</p></div>
+    <h4>Result</h4><div><p>Everything landed between 56.8% and 57.7%; lr 1e-3 with batch 64 was best at 57.60%. Because the scored subjects also chose the epoch, these numbers carry a small leak, and the strict procedure redid every comparison. The redo also produced a first deployable model (all 22 subjects, 3 epochs), now replaced by the stage-6 model.</p></div>
+  </div>
+  <details><summary>Show the 14 settings</summary>{{REDO}}</details>
+  <p class="note">What the redo showed about training: validation loss is lowest at epochs 1–3 and rises afterwards while training loss keeps falling. At epoch 23 of fold 1, training accuracy is 65.1% and validation 57.9%. The model overfits to subject-specific patterns on top of a weak shared signal, which is why early stopping helps and extra regularization does not.</p>
+</section>
+
+<section id="history" aria-labelledby="h-history">
+  <h2 id="h-history"><span class="secno">8</span>First round, 24–28 September <span class="pill">History</span></h2>
+  <p>The first campaigns explored quickly on small subject sets. Their protocols differ from each other, and several let the scored subject choose the epoch, so their numbers are not comparable with Sections 4–7. Each is summarized with the same layout. Scripts are <code>~/campaign*.sh</code>; outputs are in <code>experiments/</code>.</p>
+  {{HISTORY}}
+</section>
+
+<section id="phase2" aria-labelledby="h-phase2">
+  <h2 id="h-phase2"><span class="secno">9</span>Phase 2 calibration simulation <span class="pill paused">Paused</span></h2>
+  <div class="qmr">
+    <h4>Question</h4><div><p>When a new user plays the calibration song, does starting from the pretrained model beat starting from a random model?</p></div>
+    <h4>Method</h4><div><p>A replay of each subject's recorded sessions through the calibration loop: every 4 trials a gate decides whether to fine-tune on those trials; condition A calibrates runs 1–3 only and condition B all runs, following <code>metrics_summary.csv</code>. Pretrained start (the fold model that never saw the subject) against random starts with 10 seeds. Code: <code>else/pretraining/phase2_calibration_sim.py</code>.</p></div>
+    <h4>Result</h4><div><p>Pretraining helps only at the start. In session 1 run 1 the pretrained start scores 60.0% against 56.5% (+3.53 points, t = 2.75, better for 17 of 22); from run 2 on the two are equal (−0.11 and +0.82 in runs 2 and 3). Calibration replaces the head start after about one run.</p></div>
+    <h4>Why paused</h4><div><ul>
+      <li>The simulated game does not match the recorded March sessions: those used ShallowFBCSPNet on 13 channels, lr 2e-4 for 2 epochs with no validation, and a gate that calibrated after 81% of checks. The simulation used SCCNet on 22 channels, the current calibration settings, and a stricter gate that calibrated after about 45% of checks.</li>
+      <li>Phase 1 was reopened to settle the pretrained model first, which this report completes.</li>
+    </ul></div>
+  </div>
+</section>
+
+<section id="issues" aria-labelledby="h-issues">
+  <h2 id="h-issues"><span class="secno">10</span>Issues and status</h2>
+  <ul class="issues">
+    <li><div class="sev hi">Open · blocks use</div><div><h5><code>config.json</code> is set to 32 channels</h5><p><code>active_channels</code> is 32; every model here has 22. The live system treats the mismatch as an error and replaces the weights with random ones. Set it to 22 before using the final model.</p></div></li>
+    <li><div class="sev">Open</div><div><h5>Small validation sets</h5><p>Three validation subjects per fold make early stopping somewhat noisy. Seed noise on validation was only 0.07 points, so it did not affect the decisions here.</p></div></li>
+    <li><div class="sev">Open · noted</div><div><h5>Subject 35, s1 run 3 has two versions in MIEXP</h5><p><code>mi_13.pt</code> and <code>mi.pt</code> hold different signals for this run. Training used the <code>mi.pt</code> version (as in <code>data_np</code>). Left as is.</p></div></li>
+    <li><div class="sev">Open · noted</div><div><h5><code>online_acc</code> in <code>metrics_summary.csv</code> is empty</h5><p>All 308 rows are blank, so online game accuracy cannot be compared with simulations.</p></div></li>
+    <li><div class="sev ok">Fixed</div><div><h5>Scored subjects chose the epoch</h5><p>Early runs and the Phase 1 redo used the reported subjects for early stopping. The new <code>--test_subjects</code> option keeps test subjects out of training and early stopping; the strict procedure uses it throughout.</p></div></li>
+    <li><div class="sev ok">Fixed</div><div><h5>Scripts moved to <code>python/else/pretraining/</code></h5><p>Paths were updated in the campaign scripts and <code>adabn_eval.py</code>; regression runs reproduce earlier results exactly.</p></div></li>
+    <li><div class="sev ok">Fixed</div><div><h5>13-channel file name</h5><p><code>train_cv.py</code> now falls back from <code>mi_13.pt</code> to <code>mi.pt</code>, so it finds all 329 runs on MIEXP again.</p></div></li>
+    <li><div class="sev ok">Fixed</div><div><h5>Reproducibility and patience</h5><p>Deterministic cuDNN gives bit-identical reruns. Patience is 15 in the procedure; replayed from saved histories it picks the same epoch as patience 20 in 728 of 730 earlier runs.</p></div></li>
+  </ul>
+</section>
+
+<section id="next" aria-labelledby="h-next">
+  <h2 id="h-next"><span class="secno">11</span>Next steps</h2>
+  <ol class="steps">
+    <li><b>Deploy the final model.</b><span>Copy <code>{{FINAL_FILE}}</code> into <code>checkpoint_main/</code> and set <code>active_channels</code> to 22.</span></li>
+    <li><b>More training subjects.</b><span>Quantity of subjects is what helped in the training-pool experiment. MIEXP holds subjects 01–34 from the earlier cue experiment; check which channels their recordings contain before using them.</span></li>
+    <li><b>Restart Phase 2 with a matched simulation.</b><span>Decide whether to simulate the recorded March game or the current live settings, then validate the simulation against the recorded calibration counts before comparing starting models.</span></li>
+    <li><b>Phase 3: 32 channels and a hardened script.</b><span>Regenerate 32-channel data now that MIEXP is readable, rerun the strict procedure on it, and make the script reject unknown subject IDs.</span></li>
+  </ol>
+</section>
+
+<section id="appendix" aria-labelledby="h-appendix">
+  <h2 id="h-appendix"><span class="secno">A</span>All strict-procedure settings</h2>
+  <p>All {{N_SET}} settings, sorted by validation accuracy. Validation decides; test columns are reported only. HIGH, LOW, LH and HL are test accuracy by subject group. Full per-subject rows: <code>procedure/results.csv</code>; every comparison: <code>procedure/decisions.json</code>.</p>
+  {{APPENDIX}}
+</section>
+
+<footer>
+  <span>Generated 6 Oct 2026 from procedure/decisions.json, procedure/results.csv, group_pool/results.csv, phase1_redo/*.pth and the first-round logs.</span>
+  <span>Accuracies are percentages. Chance is 50%.</span>
+</footer>
+</div>
