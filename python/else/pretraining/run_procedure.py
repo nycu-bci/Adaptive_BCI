@@ -1,9 +1,10 @@
 """
 Phase 1 嚴格流程的總控：依 protocol.json 的固定切分，依序跑 stage 1-6，每個 stage 用事先定好的規則自動決定贏家。
 
-規則 (只看驗證，不看測試)：候選設定要贏過目前最佳，必須
-  驗證準確率平均 >= +0.5 個百分點，且 15 個驗證位置 (5 fold × 3 位) 中至少 10 個比較好。
+規則 (只看驗證，不看測試)：候選設定要贏過目前最佳，必須在 15 個驗證位置 (5 fold × 3 位) 上
+  做單尾配對 t 檢定 (候選 > 目前最佳) 得到 p < 0.05。
 多個候選通過時取驗證平均最高者；沒有通過就保留目前最佳。
+(2026-10-07 之前的規則是「平均 >= +0.5 個百分點且 15 個中至少 10 個比較好」，舊結果存在 decisions_rule_0.5_10of15*.json。)
 測試受試者的結果只記錄、報告，不參與任何選擇。
 
 stage 1 baseline (seed 42/43/44) → 2 架構 × lr → 3 lr × batch → 4 正則化 (前兩名) → 5 stride → 6 全 22 人最終模型
@@ -24,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
+from scipy import stats
 
 _script_dir = os.path.dirname(os.path.abspath(__file__))
 _python_dir = os.path.dirname(os.path.dirname(_script_dir))
@@ -32,8 +34,7 @@ TRAIN = os.path.join(_script_dir, "pretrain_cross_subject.py")
 EXP = os.path.join(_python_dir, "Aden", "pretrained_result", "experiments", "procedure")
 WEIGHTS = os.path.join(_python_dir, "Aden", "pretrained_result", "model_weights")
 
-MIN_GAIN = 0.005          # 0.5 個百分點
-MIN_WINS = 10             # 15 個驗證位置中至少 10 個
+ALPHA = 0.05              # 單尾配對 t 檢定的門檻
 PATIENCE = 15
 MAX_EPOCHS = 100
 
@@ -135,12 +136,19 @@ def score(s, proto):
 
 
 def compare(cand, inc):
-    """候選 vs 目前最佳：回傳 (平均差, 驗證位置贏的數量, 是否通過)。"""
+    """候選 vs 目前最佳，在驗證位置上做單尾配對 t 檢定。
+    回傳 dict：diff (平均差)、wins (贏的位置數)、p、ci90 (平均差的 90% 信賴區間；下界 > 0 等同 p < 0.05)、passed。"""
     keys = sorted(inc["val"])
     assert keys == sorted(cand["val"]), "驗證位置不一致"
-    diff = cand["val_mean"] - inc["val_mean"]
-    wins = sum(cand["val"][k] > inc["val"][k] for k in keys)
-    return diff, wins, (diff >= MIN_GAIN and wins >= MIN_WINS)
+    d = np.array([cand["val"][k] - inc["val"][k] for k in keys])
+    diff, wins = float(d.mean()), int((d > 0).sum())
+    se = d.std(ddof=1) / np.sqrt(len(d))
+    if se == 0:                                    # 所有位置差距相同，t 無定義
+        p, half = (0.0 if diff > 0 else 1.0), 0.0
+    else:
+        p = float(stats.t.sf(diff / se, len(d) - 1))
+        half = float(stats.t.ppf(1 - ALPHA, len(d) - 1) * se)
+    return dict(diff=diff, wins=wins, p=p, ci90=[diff - half, diff + half], passed=bool(p < ALPHA))
 
 
 def decide(inc, cands):
@@ -149,10 +157,10 @@ def decide(inc, cands):
     for c in cands:
         if c["tag"] == inc["tag"]:
             continue
-        diff, wins, ok = compare(c, inc)
-        rows.append(dict(tag=c["tag"], val_mean=c["val_mean"], diff=diff, wins=wins, passed=ok,
+        r = compare(c, inc)
+        rows.append(dict(tag=c["tag"], val_mean=c["val_mean"], **r,
                          test_mean=c["test_mean"], test_trial_mean=c["test_trial_mean"]))
-        if ok:
+        if r["passed"]:
             passed.append(c)
     winner = max(passed, key=lambda c: c["val_mean"]) if passed else inc
     return winner, rows
@@ -238,10 +246,10 @@ def tune_other_model(model, proto, workers):
     inc = tune_stages(inc, proto, workers, save)
 
     sccnet = score(setting_from_tag(main_dec["stage6_final"]["winner"]["tag"]), proto)
-    diff, wins, ok = compare(inc, sccnet)
-    save("vs_sccnet", dict(sccnet=brief(sccnet), winner=brief(inc if ok else sccnet),
-                           comparison=dict(tag=inc["tag"], diff=diff, wins=wins, passed=ok)))
-    if ok:
+    r = compare(inc, sccnet)
+    save("vs_sccnet", dict(sccnet=brief(sccnet), winner=brief(inc if r["passed"] else sccnet),
+                           comparison=dict(tag=inc["tag"], **r)))
+    if r["passed"]:
         train_final(inc, proto, save, f"final_model_{model}.log")
     log(f"=== tuning {model} complete ===")
 
