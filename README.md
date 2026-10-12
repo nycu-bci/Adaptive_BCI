@@ -8,6 +8,14 @@ This project is variant of VRBCI from github.com/stereomp3/VR_BCI
 
 **啟動步驟: Python 執行 `python/main_start.py`，unity 再執行程式碼**。
 
+```bash
+python python/main_start.py                    # 預設：A 控制遊戲，B 在背景同步微調
+python python/main_start.py --live_model B     # B 控制遊戲
+python python/main_start.py --live_model auto  # 依表現自動切換 (見「雙模型 A/B 平行微調系統」)
+```
+
+線上系統現在同時有 **A、B 兩個模型**，起始模型需放在 `python/main/EEG/checkpoint_main/`：`cA_000.pth` (預訓練 22 通道) 與 `cB_000.pth` (隨機初始化 32 通道，缺少時自動產生)。
+
 現在有新增 v1.0 release 的版本，不需要 VR heatset，直接下載就連接腦波帽就可以測試。
 
 ==python 測試 config 需要把 `is_simulated_eeg` 調成 `False`==
@@ -75,7 +83,7 @@ python python/check_env.py
 
 # 運行流程圖示
 
-4 個 Trial update 一次，進行 online update
+4 個 Trial update 一次，進行 online update (A、B 兩個模型同時微調，詳見「雙模型 A/B 平行微調系統」)
 
 ![](./picture/AdaptiveCondition.png)
 
@@ -160,7 +168,7 @@ python python/check_env.py
 
 執行程式碼，會根據 unity 那邊選取歌曲，把使用者資料存入到 `real_time_data` 下面，會根據 run 儲存 csv (data) 與 txt (label)，儲存的 pt 為 calibration 加入到 buffer 裡面的 data。
 
-程式碼執行的時候，在訓練完成模型會拿取 loss 最低的，然後放入到 `EEG/checkpoint_main` 下面，存成 `c_xxx` 的形式。
+程式碼執行的時候，在訓練完成模型會拿取 loss 最低的，然後放入到 `EEG/checkpoint_main` 下面，A 存成 `cA_xxx`、B 存成 `cB_xxx` 的形式 (例如 `cA_001.pth`、`cB_001.pth`)。
 
 ### 1. 快速測試工具集 (`python/tools/`)
 
@@ -189,7 +197,8 @@ python python/check_env.py
 ### 2. 隨機模型初始化與通道不匹配 (Size Mismatch) 自動修復
 
 當在 `config.json` 切換通道數（例如從 32 改為 13 或 22 通道）時，預設權重可能會產生維度衝突。本專案具備**雙重保護機制**：
-- **自動修復機制**：即時預測 (`EEGPrediction.py`) 與線上微調 (`MI_train.py`) 在載入 Checkpoint 時若偵測到維度不匹配，系統會**自動捕捉異常並即時生成符合當前通道數的隨機初始權重覆蓋儲存**，保證遊戲不中斷閃退。
+- **自動產生機制**：即時預測 (`EEGPrediction.py`) 與線上微調 (`MI_train.py`) 載入 Checkpoint 時，若**檔案不存在**，系統會即時生成符合當前通道數的隨機初始權重並存檔 (例如第一次啟動時的 `cB_000.pth`)。
+- **維度不匹配時直接報錯，不會覆蓋檔案**：舊版會把不匹配的 Checkpoint 以隨機權重覆蓋，現在改為拋出錯誤，避免弄丟預訓練模型 (例如把 22 通道模型誤放進 32 通道設定)。每個 Checkpoint 會記錄 `n_chans`，預測器依此自動從 32 通道 buffer 取出該模型的通道子集 (22 通道預訓練模型可在 `active_channels: 32` 下使用)。
 - **手動隨機模型產生工具** (`python/main/EEG/generate_random_models.py`)：
   可隨時手動為所有架構（`SCCNet`, `ShallowFBCSPNet`, `EEGNetv4`, `EEGConformer`, `ATCNet`）產生隨機權重：
   ```bash
@@ -207,24 +216,79 @@ python python/check_env.py
 * `main_start.py`: 系統啟動主入口 (啟動 TCP 伺服器與遊戲狀態機)
 * `game_state.py`: 遊戲狀態機 (管理 Lobby, Calibration, MI, BeatSaber, Training 狀態切換)
 * `EEG/`
-  * `checkpoint_main/`: 放主要模型資料夾 (出現在 Lobby 模型選擇清單中，包含 `c_000.pth`, `model.pth`)
+  * `checkpoint_main/`: 放主要模型資料夾 (出現在 Lobby 模型選擇清單中，包含 `cA_000.pth` (A 起始模型)、`cB_000.pth` (B 起始模型)、`model.pth`；微調後依序產生 `cA_001.pth…`、`cB_001.pth…`)
   * `checkpoints/`: 訓練暫存模型資料夾 (儲存各 Epoch 模型權重)
   * `CygnusEEGReader.py`: Cygnus 腦波資料讀取與 buffer 管理 (具備友善離線自動回退模擬)
-  * `EEGPrediction.py`: 即時腦波特徵推論與 Unity Marker 發送 (具備維度 mismatch 自動隨機權重修復)
-  * `EEG_Train.py`: 線上自適應訓練排程、Replay Buffer 管理與 FT Pipeline
+  * `EEGPrediction.py`: 即時腦波特徵推論與 Unity Marker 發送 (A、B 各一個 predictor，只有 live 的送給 Unity；依 checkpoint 的 `n_chans` 取通道子集)
+  * `EEG_Train.py`: 線上自適應訓練排程、Replay Buffer 管理與 FT Pipeline (A、B 兩個 `_ModelSlot` 以兩條執行緒平行微調、live 模型選擇)
   * `MI_train.py`: 線上模型微調與訓練器核心
   * `data_process_np.py`: 讀取 CSV / Log 並提取為 Numpy 腦波 Epoch
   * `models.py`: 定義 SCCNet 等客製模型架構
   * `generate_random_models.py`: 隨機模型初始化與維度修復工具
 * `Utils/`
   * `config.py`: 集中讀取 `config.json`，管理所有網路、通道與演算法常數
-  * `global_value.py`: 跨執行緒動態共用狀態 (目前模型名稱、執行緒 Lock、Replay Buffer 等)
+  * `global_value.py`: 跨執行緒動態共用狀態 (目前模型名稱、執行緒 Lock、Replay Buffer、A/B checkpoint 路徑、live 模型、預測紀錄等)
+  * `trial_scoring.py`: 逐 trial 計分 (多數決)、Unity 式 100 筆加權投票、END 行 `MODEL_PREDICTION` 文字
   * `TCPServer.py`: 高可靠性 TCP 伺服器，負責與 Unity 雙向傳遞狀態與控制字串
   * `UnityMarkerReader.py`: 解析 Unity 傳送之事件 Marker 與狀態切換
   * `file_pointer_reader.py`: 指標式增量 CSV/Log 讀取器 (避免 Calibration 重複讀取檔案，大幅加速)
   * `preprocess.py`: 帶通濾波、去均值與特徵前處理
-  * `some_functions.py`: 檔案命名與版本號自動遞增工具
+  * `some_functions.py`: 檔案命名與版本號自動遞增工具 (`get_next_version_path(base, prefix)`，A 用 `cA_`、B 用 `cB_`)
 
+
+
+### 4. 雙模型 A/B 平行微調系統
+
+系統同時維護兩個模型，每個 block 兩個模型**同時**微調，但只有 live 的那個把預測送給 Unity (B 預設不影響遊戲)。
+
+| | A | B |
+|---|---|---|
+| 起始模型 | `cA_000.pth`，預訓練，22 通道 | `cB_000.pth`，隨機初始化，32 通道 |
+| 使用通道 | 從 32 通道 buffer 取 22 通道 (`config.json` 的 "22" 通道組) | 32 通道 |
+| Checkpoint 鏈 | `cA_001, cA_002, …` | `cB_001, cB_002, …` |
+| Replay Buffer / 暫存檔 | `global_value.replay_buffer`、`ftA-*.pth` | 獨立的 buffer、`ftB-*.pth` |
+
+**流程 (每個 block)**
+
+```text
+Unity 每 4 個 trial 且 wrong_hit 有變化、score < 0.75 -> 傳 send_python_tcp_calibration_start
+  1. saveDataAsPtFromPointer()：把新 trial 存成 data_*.pt，並記錄各 trial 的 start / end / label
+  2. ft_pipeline.run_calibration()
+       a. 用這個 block 的 live 預測替 A、B 計分 (微調之前)            -> trial_scoring.score_block
+       b. 決定 live 模型 (固定 A / B，或 auto 切換)                    -> EEG_Train._decide_live
+       c. A、B 各一條執行緒同時微調，各自從自己最新的 checkpoint 開始   -> _ModelSlot.finetune
+       d. 寫入 run{N}/ab_blocks.csv，廣播 "calibration done"
+  3. game.reload_predictors()：兩個 predictor 載入新 checkpoint，依 live_model 設定誰送預測
+平常：A、B 兩個 predictor 執行緒同時讀同一份 EEG buffer，各自記錄預測 (時間、預測、機率)；只有 live 的送給 Unity
+```
+
+**live 模型選擇 (`--live_model`)**
+- `A` / `B`：固定。
+- `auto`：從 A 開始。每個 block 以「該 block 每個 trial 的多數決 (START 到 END 之間該模型的所有預測，平手取平均機率較高者)」算 trial accuracy；**另一個模型連續 `switch_streak` 個 block 的 trial accuracy 嚴格較高**才切換，平手或較低則重新計數。
+- `switch_streak` 在 `python/config.json` 的 `online_adaptation` 設定 (預設 2，最小 1)。
+- 4 個 trial 的 accuracy 只有 0 / 25 / 50 / 75 / 100%，平手很常見，所以切換會比較少發生。
+
+**Log 新增 `MODEL_PREDICTION`**：每個 `Trial N END` 行後面附加
+
+```text
+Trial 2 END: 1772414600.150 LABEL: 0 MODEL_PREDICTION: A=0 B=1 LIVE=A AT: 1772414599.680
+```
+
+- `AT` = END − 0.47 秒 (約等於第 5 個、腦波控制的 CUT；可在 `eeg_settings.prediction_log_offset_s` 調整)。
+- 數值是 Unity `AutoSaber` 投票的複製：該模型 AT 之前最近 100 筆預測，權重由舊到新 1 到 5，`count1 >= total/2` 則為 1；預測不足 2 筆為 `NA`。
+- 只有 END 行會改變，CUT / START 行不變；現有的 log 解析 (`re.match`) 會忽略多出來的文字。
+
+**容量 (可保存的 calibration 資料)**
+- Replay Buffer 每個類別最多 `replay_buffer_limit` = **320 個 window** (`config.json` 的 `eeg_settings`)，A、B 各自一份；超過時丟掉最舊的 (被擠出的 window 會進驗證 buffer；驗證 buffer 也會收納新進的 window，上限為訓練 buffer 的 40% = 128 個 window / 類別)。
+- 一個 trial 約 11 到 16 個 window (500 點、stride 100，視 trial 長度)，所以訓練 buffer 約可保存 **每類 20 到 30 個 trial、共約 40 到 60 個 trial**。
+- 單一 block 的 trial 數沒有上限 (沒有觸發時 trial 會累積到下一次觸發一起訓練)；跨 run 的 buffer 會保留，直到程式重開。
+- 預測紀錄每個模型保留最近 60000 筆 (約 11 分鐘)，更早的 trial 在計分時會因為沒有預測而被略過。
+
+**測試與注意事項**
+- 測試：`python python/tests/test_parallel_finetune.py` (不需要 Unity 與腦波帽)。
+- 同一個 trigger 沒有新資料時 (例如 log 行數不足) 不會重複訓練舊資料，但仍會廣播 `calibration done`。
+- 某一條微調執行緒失敗時另一個模型照常完成，失敗的模型維持舊 checkpoint，並記錄在 `ab_blocks.csv` 的 `failed` 欄位。
+- GPU：RTX 50 系列 (Blackwell) 需要 PyTorch 2.7 以上 (CUDA 12.8)；上面固定的 `torch==2.3.0+cu121` 不支援。升級後 `torch.load` 預設 `weights_only=True`，載入含 numpy 的 `.pt` 需加上 `weights_only=False`。
 
 
 > 在 `python/else` 資料夾的部分（離線分析、模型訓練與特徵管線）
