@@ -287,8 +287,6 @@ class _ModelSlot:
 class EEGFineTunePipeline:
     """線上 Calibration 快速微調 Pipeline（Replay Buffer 增量學習）：A、B 兩個模型平行微調，只有 live 的送給 Unity"""
 
-    SWITCH_STREAK = 2  # auto：另一個模型連續 2 個 block 的 trial accuracy 嚴格較高才切換
-
     def __init__(self, tcp_server=None):
         self.batch_size = config.adaption_batch_size
         self.channel_index = config.channel_index
@@ -300,7 +298,7 @@ class EEGFineTunePipeline:
         self.ft = True
         self.tcp_server = tcp_server
         self.slots = {
-            "A": _ModelSlot("A", "c_", global_value.replay_buffer, global_value.replay_buffer_val, 42),
+            "A": _ModelSlot("A", "cA_", global_value.replay_buffer, global_value.replay_buffer_val, 42),
             "B": _ModelSlot("B", "cB_", {0: [], 1: []}, {0: [], 1: []}, 43),
         }
         self.streak = 0
@@ -368,7 +366,7 @@ class EEGFineTunePipeline:
             self.streak += 1
         else:
             self.streak = 0
-        if self.streak >= self.SWITCH_STREAK:
+        if self.streak >= config.SWITCH_STREAK:
             global_value.live_model = other
             self.streak = 0
             print(f"{config.TAGS.INFO.value} auto：切換 live 模型 {cur} -> {other}")

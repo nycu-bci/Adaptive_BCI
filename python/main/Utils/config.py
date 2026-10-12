@@ -105,6 +105,7 @@ adaption_batch_size = int(adapt_cfg.get("batch_size", 8))
 adaption_learning_rate = float(adapt_cfg.get("learning_rate", 1e-3))
 adaption_epochs = int(adapt_cfg.get("epochs", 4))
 adaption_use_val = bool(adapt_cfg.get("use_val", True))
+SWITCH_STREAK = max(1, int(adapt_cfg.get("switch_streak", 2)))  # --live_model auto：另一個模型連續幾個 block 的 trial accuracy 嚴格較高才切換
 
 # --- 9. 檔案目錄設定 (跨平台標準寫法) ---
 __REALTIME_BASE_FILE = os.path.join(BASE_FILE, "real_time_data")

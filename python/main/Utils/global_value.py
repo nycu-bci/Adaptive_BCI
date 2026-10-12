@@ -36,7 +36,7 @@ update_model = False  # 在 unity 傳輸字串後，會更新這個 (UnityMarker
 unity_update_model_str = None  # 跟上面的那個為一組的，都從 unity 那邊接收，接收後，根據模型名稱替換模型
 # 訓練 (EEG_train FT train) 使用的位置，訓練完成後，會更新為訓練模型，在 lobby 選擇新模型也會 update
 import os
-NOW_TRAINED_CHECKPOINT = os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "c_000.pth")  # 現在線上使用 (live) 的模型
+NOW_TRAINED_CHECKPOINT = os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "cA_000.pth")  # 現在線上使用 (live) 的模型
 
 # ---- 雙模型 A/B：各自微調，只有 live 的那個把預測送給 Unity ----
 from collections import deque

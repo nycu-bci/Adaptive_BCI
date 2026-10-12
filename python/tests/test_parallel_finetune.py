@@ -43,7 +43,7 @@ class Env:
                       ("A_CHECKPOINT", "B_CHECKPOINT", "NOW_TRAINED_CHECKPOINT", "LIVE_MODE", "live_model",
                        "train_np_data", "last_block_trials", "eeg_buffer")}
         self.saved_cfg = (config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir)
-        gv.A_CHECKPOINT = os.path.join(self.dir, "c_000.pth")
+        gv.A_CHECKPOINT = os.path.join(self.dir, "cA_000.pth")
         gv.B_CHECKPOINT = os.path.join(self.dir, "cB_000.pth")
         gv.NOW_TRAINED_CHECKPOINT = gv.A_CHECKPOINT
         gv.LIVE_MODE, gv.live_model = "A", "A"
@@ -173,13 +173,13 @@ def test_parallel_finetune_two_chains_and_stale_guard():
         pipe.run_calibration()
 
         names = sorted(os.listdir(env.dir))
-        for f in ("c_001.pth", "c_002.pth", "cB_001.pth", "cB_002.pth", "ab_blocks.csv"):
+        for f in ("cA_001.pth", "cA_002.pth", "cB_001.pth", "cB_002.pth", "ab_blocks.csv"):
             assert f in names, (f, names)
         ck = lambda f: torch.load(os.path.join(env.dir, f), map_location="cpu")
-        assert ck("c_002.pth")["n_chans"] == 22 and ck("cB_002.pth")["n_chans"] == config.N_CHANNELS
-        assert gv.A_CHECKPOINT.endswith("c_002.pth") and gv.B_CHECKPOINT.endswith("cB_002.pth")
+        assert ck("cA_002.pth")["n_chans"] == 22 and ck("cB_002.pth")["n_chans"] == config.N_CHANNELS
+        assert gv.A_CHECKPOINT.endswith("cA_002.pth") and gv.B_CHECKPOINT.endswith("cB_002.pth")
         assert gv.NOW_TRAINED_CHECKPOINT == gv.A_CHECKPOINT                    # live = A
-        assert hashlib.md5(open(os.path.join(env.dir, "c_000.pth"), "rb").read()).hexdigest() == a_before
+        assert hashlib.md5(open(os.path.join(env.dir, "cA_000.pth"), "rb").read()).hexdigest() == a_before
         # 各自的 replay buffer、各自的暫存 checkpoint
         n_a = sum(len(v) for v in pipe.slots["A"].buffer.values())
         n_b = sum(len(v) for v in pipe.slots["B"].buffer.values())
@@ -249,6 +249,26 @@ def test_channel_mismatch_raises_and_does_not_overwrite():
             pass
         assert hashlib.md5(open(gv.A_CHECKPOINT, "rb").read()).hexdigest() == before
     finally:
+        env.close()
+
+
+def test_switch_streak_is_read_from_config():
+    env = Env()
+    old = config.SWITCH_STREAK
+    try:
+        gv.LIVE_MODE = "auto"
+        S = lambda a, b: {"A": (a, 4), "B": (b, 4)}
+        config.SWITCH_STREAK = 3
+        p = EEGFineTunePipeline()
+        for _ in range(2):
+            p._decide_live(S(1, 3))
+        assert gv.live_model == "A" and p.streak == 2        # 2 次還不夠
+        p._decide_live(S(1, 3))
+        assert gv.live_model == "B"                          # 第 3 次才切換
+        config.SWITCH_STREAK = 1
+        p._decide_live(S(4, 0)); assert gv.live_model == "A"  # 1 次就切回 A
+    finally:
+        config.SWITCH_STREAK = old
         env.close()
 
 

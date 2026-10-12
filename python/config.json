@@ -42,6 +42,7 @@
     "batch_size": 8,
     "learning_rate": 0.001,
     "epochs": 4,
-    "use_val": true
+    "use_val": true,
+    "switch_streak": 2
   }
 }
