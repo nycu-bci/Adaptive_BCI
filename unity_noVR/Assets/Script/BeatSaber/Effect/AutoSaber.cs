@@ -101,6 +101,7 @@ public class AutoSaber : MonoBehaviour
                         else
                         {
                             wrong_hit += 1;
+                            if (GM.setLogCallback != null) GM.setLogCallback.Invoke(0, LogType.WrongCut);
                             break; // 揮砍錯誤跳過 // 只提供正向 feedback
                         }
                     }
@@ -110,6 +111,7 @@ public class AutoSaber : MonoBehaviour
                         if (note_x == 1)
                         {
                             wrong_hit += 1;
+                            if (GM.setLogCallback != null) GM.setLogCallback.Invoke(0, LogType.WrongCut);
                             break; // 揮砍錯誤跳過 // 只提供正向 feedback
                         }
                         else

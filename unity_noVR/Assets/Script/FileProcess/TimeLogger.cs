@@ -7,6 +7,7 @@ public enum LogType
 {
     Spawn, // note spawn at specific point // 目前由 forward 發送
     Cut, // cutting note
+    WrongCut, // wrong brain vote, logged at the vote time
     End  // undo
 }
 
@@ -78,6 +79,7 @@ public class TimeLogger : MonoBehaviour
         // Debug.Log($"@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ FPS: {fps:F1}");
         string log = $"Trial {trialCount} START: {timestamp:F3} LABEL: {label} MODE: {(Config.adaptive_model ? "Adaptive" : "Static")}";
         if (type == LogType.Cut) log = $"Trial {trialCount} CUT: {timestamp:F3}";
+        if (type == LogType.WrongCut) log = $"Trial {trialCount} WRONG_CUT: {timestamp:F3}";
         if (type == LogType.End) log = $"Trial {trialCount} END: {timestamp:F3} LABEL: {label}";
         // Debug.Log(log);
         // sender.lsl_send_string_to_python(log) ;
