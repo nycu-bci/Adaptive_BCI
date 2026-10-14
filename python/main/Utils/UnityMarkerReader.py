@@ -71,6 +71,8 @@ class UnityTCPReader:
         for state in config.GameSTATE:
             if state.value == msg:
                 global_value.unity_marker_string_stage = msg
+                if msg == config.GameSTATE.Calibration.value:
+                    global_value.is_calibration_run = True
                 print(f"{config.TAGS.INFO.value} set unity_marker_string_stage")
         if msg == config.RECEIVE_UNITY_MODEL_STR:  # send exist model
             name = config.SENT_UNITY_MODEL_STR
@@ -143,12 +145,12 @@ class UnityTCPReader:
 
     @staticmethod
     def should_train_after(idx):
-        """已知 MODE 時：每 trial_train_interval 個 trial (trial 編號從 0 起算) 檢查一次，只在 Adaptive 或 Calibration 歌曲"""
+        """已知 MODE 時：每 trial_train_interval 個 trial (trial 編號從 0 起算) 檢查一次，只在 Adaptive 或 Calibration 歌曲 (Unity 送 Calibration 之後立刻送 MI，所以用 is_calibration_run 旗標而不是 stage 字串)"""
         if not global_value.run_mode:
             return False
         if (idx + 1) % config.trial_train_interval != 0:
             return False
-        return global_value.run_mode == "Adaptive" or global_value.unity_marker_string_stage == config.GameSTATE.Calibration.value
+        return global_value.run_mode == "Adaptive" or global_value.is_calibration_run
 
 
 def send_marker(label: int, marker_outlet):

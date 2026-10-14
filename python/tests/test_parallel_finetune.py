@@ -35,7 +35,7 @@ LIVE_PATTERN = re.compile(r'Trial\s+(\d+)\s+(START|CUT|WRONG_CUT|END):\s*([\d\.]
 STATE_KEYS = ("A_CHECKPOINT", "B_CHECKPOINT", "NOW_TRAINED_CHECKPOINT", "LIVE_MODE", "live_model", "train_np_data",
               "last_block_trials", "eeg_buffer", "broadcast_model", "trial_live", "trial_start_ts", "run_mode",
               "runCount", "vote_on_at", "measured_vote_offset", "unity_marker_string_calibration",
-              "unity_marker_string_stage", "subject", "session")
+              "unity_marker_string_stage", "subject", "session", "is_calibration_run", "run_start_time")
 
 
 def make_ckpt(path, n_chans, seed=0):
@@ -61,6 +61,7 @@ class Env:
         gv.trial_live, gv.trial_start_ts, gv.run_mode, gv.runCount = {}, {}, "", 1
         gv.vote_on_at = gv.measured_vote_offset = None
         gv.unity_marker_string_calibration = ""
+        gv.is_calibration_run = False
         for log in gv.prediction_logs.values():
             log.clear()
         config.EEG_CHECKPOINT_TMP_BASE_FILE = os.path.join(self.dir, "tmp") + os.sep
@@ -480,7 +481,7 @@ def test_swap_waits_for_vote_flag_off():
         from main.game_state import Game
         calls = []
         game = types.SimpleNamespace(reload_predictors=lambda: calls.append(("reload", time.time())),
-                                     ft_pipeline=types.SimpleNamespace(record_swap=lambda t: calls.append(("swap", t))))
+                                     ft_pipeline=types.SimpleNamespace(models_changed=True, record_swap=lambda t: calls.append(("swap", t))))
         gv.vote_on_at = time.time() - 1                                  # 旗標開著
         assert ts.wait_vote_flag_off(timeout=0.2) is False               # 逾時回傳 False，不會卡死
         t_off = time.time() + 0.4
@@ -560,10 +561,111 @@ def test_trigger_python_side_and_legacy_path():
         gv.unity_marker_string_calibration = ""
 
         # Static：不觸發 (除非現在是 Calibration 歌曲)
-        gv.unity_marker_string_stage = config.GameSTATE.MI.value
         trial(3, " MODE: Static"); assert flag() == ""
-        gv.unity_marker_string_stage = config.GameSTATE.Calibration.value
+        gv.is_calibration_run = True
         trial(3, " MODE: Static"); assert flag() == config.RECEIVE_UNITY_CALIBRATION_START_STR
+    finally:
+        env.close()
+
+
+def test_calibration_song_triggers_with_static_mode_after_stage_switches_to_mi():
+    env = Env()
+    try:
+        gv.reset_run_state()
+        reader = UnityTCPReader()
+        reader.csv_file = io.StringIO()
+        flag = lambda: gv.unity_marker_string_calibration
+        now = time.time()
+        # 真實順序 (log_20261013_145213.txt)：Calibration -> MI -> Trial N START (MODE: Static) ...
+        reader.process_message(config.GameSTATE.Calibration.value, None)
+        reader.process_message(config.GameSTATE.MI.value, None)
+        assert gv.unity_marker_string_stage == config.GameSTATE.MI.value and gv.is_calibration_run
+        for i in range(4):
+            reader.process_message(f"Trial {i} START: {now + 10 * i:.3f} LABEL: 0 MODE: Static", None)
+            assert flag() == ""
+            reader.process_message(f"Trial {i} END: {now + 10 * i + 5:.3f} LABEL: 0", None)
+            assert (flag() != "") == (i == 3)
+        assert flag() == config.RECEIVE_UNITY_CALIBRATION_START_STR
+        # 沒有 Calibration 訊息 (一般 MI 歌曲) + Static：不觸發
+        gv.reset_run_state()
+        assert not gv.is_calibration_run
+        reader.process_message(config.GameSTATE.MI.value, None)
+        for i in range(4):
+            reader.process_message(f"Trial {i} START: {now + 10 * i:.3f} LABEL: 0 MODE: Static", None)
+            reader.process_message(f"Trial {i} END: {now + 10 * i + 5:.3f} LABEL: 0", None)
+        assert flag() == ""
+    finally:
+        env.close()
+
+
+def test_swap_skipped_when_nothing_changed():
+    env = Env()
+    try:
+        from main.game_state import Game
+        calls = []
+        pipe = types.SimpleNamespace(models_changed=False, record_swap=lambda t: calls.append("swap"))
+        game = types.SimpleNamespace(reload_predictors=lambda: calls.append("reload"), ft_pipeline=pipe)
+        gv.vote_on_at = time.time() - 1                                  # 旗標開著：沒變動就連等都不等
+        t = time.time()
+        Game.swap_in_new_models(game)
+        assert calls == [] and time.time() - t < 1.0 and gv.last_swap_time is None
+        gv.vote_on_at = None
+        pipe.models_changed = True
+        Game.swap_in_new_models(game)
+        assert calls == ["reload", "swap"]
+
+        # pipeline 端：A 對 B 對 (不微調、live 不變) -> False；A 錯 (A 微調) -> True；auto 切換 live -> True
+        make_ckpt(gv.B_CHECKPOINT, config.N_CHANNELS, seed=1)
+        p = EEGFineTunePipeline()
+        p.init_pipeline()
+        env.new_block(1_000_000.0, 3, a_ok=(True,) * 4, b_ok=(True,) * 4)
+        p.run_calibration()
+        assert p.models_changed is False and abrows(env)[1][13] == ""    # swap_time 留空
+        env.new_block(2_000_000.0, 4, a_ok=(False,) * 4, b_ok=(True,) * 4)
+        p.run_calibration()
+        assert p.models_changed is True
+        env.new_block(3_000_000.0, 5, a_ok=(True,) * 4, b_ok=(True,) * 4)
+        p.run_calibration()
+        assert p.models_changed is False
+        p.run_calibration()                                              # 沒有新資料 -> 沒變動
+        assert p.models_changed is False
+        gv.LIVE_MODE = "B"                                               # live 模型改變也算 (沒有任何微調)
+        env.new_block(4_000_000.0, 6, a_ok=(True,) * 4, b_ok=(True,) * 4)
+        p.run_calibration()
+        assert gv.live_model == "B" and p.models_changed is True
+    finally:
+        env.close()
+
+
+def test_predictions_csv_written_each_block_and_on_training():
+    env = Env()
+    try:
+        from main.game_state import Game, GameState, MIState, CalibrationState
+        gv.run_start_time = 0.0
+        with gv.prediction_log_lock:
+            gv.prediction_logs["A"].append((10.0, 1, 0.8))
+        path = os.path.join(env.dir, "predictions.csv")
+        for state in (MIState(), CalibrationState()):
+            if os.path.exists(path):
+                os.remove(path)
+            order = []
+            game = types.SimpleNamespace(
+                saveDataAsPtFromPointer=lambda: order.append("save"),
+                ft_pipeline=types.SimpleNamespace(run_calibration=lambda: order.append("calib")),
+                swap_in_new_models=lambda: order.append("swap"),
+                dump_predictions=lambda: (order.append("dump"), Game.dump_predictions()))
+            gv.unity_marker_string_stage = ""
+            gv.unity_marker_string_calibration = config.RECEIVE_UNITY_CALIBRATION_START_STR
+            state.update(game)
+            assert order == ["save", "calib", "dump", "swap"], order
+            assert open(path).read().splitlines()[-1] == "A,10.000,1,0.8000"
+        os.remove(path)                                                  # go_to_training 也要存
+        order = []
+        game = types.SimpleNamespace(saveDataAsPtFromPointer=lambda: order.append("save"), end_predictors=lambda: order.append("end"),
+                                     dump_predictions=lambda: (order.append("dump"), Game.dump_predictions()),
+                                     change_state=lambda s: order.append("state"))
+        GameState.go_to_training(MIState(), game)
+        assert order == ["save", "dump", "end", "state"] and os.path.exists(path)
     finally:
         env.close()
 

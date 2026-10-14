@@ -45,6 +45,7 @@ from collections import deque
 A_CHECKPOINT = NOW_TRAINED_CHECKPOINT  # A：預訓練模型（例如 22 通道）
 B_CHECKPOINT = os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "cB_000.pth")  # B：隨機初始化，不存在時自動產生
 LIVE_MODE = "A"  # --live_model：A / B / auto
+is_calibration_run = False  # 本 run 的歌曲是 Calibration (收到 Calibration stage 訊息時為 True；之後 Unity 會立刻送 MI，不能靠 stage 字串判斷)
 run_mode = ""  # Unity START 行的 MODE: Adaptive / Static，由 UnityMarkerReader 更新，寫入 ab_blocks.csv
 live_model = "A"  #目前實際 live 的模型（auto 時會依表現切換）
 last_block_trials = None  # saveDataAsPtFromPointer 成功存檔時放入該 block 的 trial 時間與標籤；run_calibration 用完即清空
@@ -63,8 +64,9 @@ run_start_time = 0.0  # 本 run 開始的 time.time()，predictions.csv 只存�
 
 def reset_run_state():
     """進入新 run (Lobby) 時重設與單一 run 相關的狀態"""
-    global run_mode, trial_live, trial_start_ts, measured_vote_offset, vote_on_at, run_start_time, unity_marker_string_calibration
+    global is_calibration_run, run_mode, trial_live, trial_start_ts, measured_vote_offset, vote_on_at, run_start_time, unity_marker_string_calibration
     import time
+    is_calibration_run = False
     run_mode = ""
     trial_live = {}
     trial_start_ts = {}

@@ -2,6 +2,17 @@
 
 Dated change log for the A/B online system. Newest first.
 
+## 2026-10-14 (review fixes)
+
+Tests: with the VRBCIenv interpreter, `python python/tests/test_parallel_finetune.py` gives 27/27 passed (24 before, 3 new, 2 existing adjusted). Unity not compiled or run.
+
+- **Calibration song trigger (High)**: Unity sends `Calibration` and then `MI` right away, so the stage string was already `MI` during the calibration song and `MODE: Static` never triggered finetuning. New `global_value.is_calibration_run` is set when the `Calibration` stage message arrives (`UnityMarkerReader.process_message`), reset in `reset_run_state()`, used by `should_train_after`. Test replays Calibration, MI, START with `MODE: Static` and ENDs 0-3; and checks no trigger without the Calibration message.
+- **No swap when nothing changed**: `EEGFineTunePipeline.models_changed` (any model trained or live model changed by `_decide_live`); `Game.swap_in_new_models` returns early otherwise (no vote flag wait, no reload, `swap_time` stays empty in `ab_blocks.csv`).
+- **Duplicate import** of `trial_scoring` removed from `python/main/game_state.py`.
+- **predictions.csv robustness**: new `Game.dump_predictions()` called after `run_calibration` in `MIState.update` and `CalibrationState.update`, in `go_to_training`, and in `go_to_lobby`. The file is still rewritten completely from `run_start_time`. The in-memory log is still capped at 60000 entries per model.
+- **`--start_from subject` visibility**: `setup_args` prints the source folder of the A and B start checkpoints and a WARNING when they differ; argparse help and README section 4 document it. Behaviour unchanged (A and B resolved independently).
+- **`create_MInp.py`**: `--success_cut_count` (default 1; use 5 for old logs) replaces the hard-coded constant (`DEFAULT_SUCCESS_CUT_COUNT`); threaded through `process_data_dir`, `EEGSelfDataLoader`, `EEGDataLoader`. `python/else/pipeline.py` got the same option and passes it on; existing callers keep the default.
+
 ## 2026-10-14: Unity-based scoring, per-model finetune gate, WRONG_CUT, per-subject checkpoints
 
 Plan: `docs/plan_ab_online_scoring_gating.md`. Branch `ab-online-scoring-gating`. Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` gives 24/24 passed. Unity changes are not compiled or run.

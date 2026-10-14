@@ -67,7 +67,8 @@ def setup_args():
                         help="--live_model auto 時最初由哪個模型控制遊戲 (A / B 固定時忽略)")
     parser.add_argument("--start_from", choices=["session", "base", "subject"], default="session",
                         help="A、B 各自從哪個 checkpoint 開始：session = 這個 session 最新的，沒有就用 base；"
-                             "base = 永遠用 checkpoint_main 的 cA_000 / cB_000；subject = 這個受試者編號最大、有 checkpoint 的 session 的最新一個")
+                             "base = 永遠用 checkpoint_main 的 cA_000 / cB_000；subject = 這個受試者編號最大、有 checkpoint 的 session 的最新一個 "
+                             "(A、B 各自找，所以可能來自不同 session，例如 A 來自 ses2、B 來自 ses1；啟動時會印出各自來源，不同時警告)")
     parser.add_argument("--subject", required=True, help="受試者代號，例如 01、02")
     parser.add_argument("--session", required=True, help="session 代號，例如 1、2")
     args = parser.parse_args()
@@ -86,6 +87,11 @@ def setup_args():
     global_value.B_CHECKPOINT = resolve_start_checkpoint("cB_", args.start_from)
     global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
     print(f"{config.TAGS.INFO.value} start_from={args.start_from}: A={global_value.A_CHECKPOINT} B={global_value.B_CHECKPOINT}")
+    folder_a, folder_b = os.path.dirname(global_value.A_CHECKPOINT), os.path.dirname(global_value.B_CHECKPOINT)
+    for name, path in (("A", global_value.A_CHECKPOINT), ("B", global_value.B_CHECKPOINT)):
+        print(f"{config.TAGS.INFO.value} 起點 {name}: {os.path.basename(path)} 來自 {os.path.dirname(path)}")
+    if folder_a != folder_b:
+        print(f"{config.TAGS.WARNING.value} A 與 B 的起點來自不同資料夾 (A: {folder_a} / B: {folder_b})；各自取最新的 checkpoint，請確認這是預期的")
 
 
 if __name__ == "__main__":

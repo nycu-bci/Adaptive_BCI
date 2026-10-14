@@ -13,7 +13,6 @@ from main.EEG.data_process_np import EEGDataLoader
 from main.EEG.EEG_Train import arrange_by_label
 from main.Utils.some_functions import rename_file_with_time
 from main.Utils import trial_scoring
-from main.Utils import trial_scoring
 import torch
 import numpy as np
 import os
@@ -41,6 +40,7 @@ class GameState(ABC):
     def go_to_training(self, game):
         # game.print_and_record_csv_log_table(self.name)
         game.saveDataAsPtFromPointer()  # game.save_data_as_pt()
+        game.dump_predictions()
 
         # 註解下面，因為後續加入睜眼閉眼任務各 10 秒，然後同步訓練任務，這邊註解，訓練需要加入 go_to_lobby
         game.end_predictors()
@@ -58,10 +58,7 @@ class GameState(ABC):
 
         game.eeg_reader.end_read_eeg_thread()
         game.unity_reader.stop_and_save_log()
-        try:
-            trial_scoring.dump_predictions()
-        except Exception as e:
-            print(f"{config.TAGS.WARNING.value} predictions.csv 寫入失敗: {e}")
+        game.dump_predictions()
 
         print(f"\n{config.TAGS.INFO.value} 現在返回 Lobby。")
         game.change_state(LobbyState())
@@ -145,6 +142,7 @@ class CalibrationState(GameState):
             game.saveDataAsPtFromPointer()
 
             game.ft_pipeline.run_calibration()
+            game.dump_predictions()
 
             # game.eeg_predictor.end_predict_eeg_thread()
             game.swap_in_new_models()
@@ -197,6 +195,7 @@ class MIState(GameState):
             game.saveDataAsPtFromPointer()
 
             game.ft_pipeline.run_calibration()
+            game.dump_predictions()
 
             # game.eeg_predictor.end_predict_eeg_thread()
             game.swap_in_new_models()
@@ -237,13 +236,24 @@ class Game:
         global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
 
     def swap_in_new_models(self):
-        """微調完成後載入新權重：Unity 快要投票時 (vote flag 開著) 先等，避免一次投票混用新舊權重"""
+        """微調完成後載入新權重：Unity 快要投票時 (vote flag 開著) 先等，避免一次投票混用新舊權重；沒有任何變動就略過"""
+        if not self.ft_pipeline.models_changed:
+            print(f"{config.TAGS.INFO.value} 本 block 沒有模型更新，略過載入新權重")
+            return
         if not trial_scoring.wait_vote_flag_off():
             print(f"{config.TAGS.WARNING.value} vote flag 逾時未關閉，仍載入新權重")
         swap_time = time.time()
         global_value.last_swap_time = swap_time
         self.reload_predictors()
         self.ft_pipeline.record_swap(swap_time)
+
+    @staticmethod
+    def dump_predictions():
+        """把本 run 到目前為止的預測寫成 predictions.csv (每個 block 與 run 結束時各寫一次，整份重寫)"""
+        try:
+            trial_scoring.dump_predictions()
+        except Exception as e:
+            print(f"{config.TAGS.WARNING.value} predictions.csv 寫入失敗: {e}")
 
     def end_predictors(self):
         self.eeg_predictor.end_predict_eeg_thread()

@@ -271,7 +271,7 @@ Trial 8 END: 1791884627.097 LABEL: 0 MODEL_PREDICTION: A=1 B=0 LIVE=B AT: 179188
 
 ```text
 Python 在第 4、8、12… 個 trial (編號 3、7、11…) 的 END 行寫入 log 之後，舉起與 Unity 的 calibration_start 相同的旗標
-  條件：該 run 的 START 行有 MODE 且 (MODE=Adaptive 或目前是 Calibration 歌曲)；此時忽略 Unity 自己送的 calibration_start / "Don't update model"
+  條件：該 run 的 START 行有 MODE 且 (MODE=Adaptive 或本 run 是 Calibration 歌曲，即收到過 Calibration stage 訊息；Unity 之後會立刻送 MI，所以用 `global_value.is_calibration_run` 旗標，不看 stage 字串)；此時忽略 Unity 自己送的 calibration_start / "Don't update model"
   舊版 Unity (START 沒有 MODE)：照舊，跟著 Unity 的 calibration_start
 main loop 每 1 秒檢查一次旗標：
   1. saveDataAsPtFromPointer()：把新 trial 存成 data_*.pt (多存 trial_ids)
@@ -281,7 +281,8 @@ main loop 每 1 秒檢查一次旗標：
        c. 每個模型的 gate：本 block 至少錯 1 個 trial 且本 run 累計正確率 < finetune_acc_threshold (0.75)
        d. A、B 各一條執行緒：block 的 window 一定先加入自己的 ReplayBuffer；gate 打開才微調並存成新的 cX_NNN
        e. 寫入 run{N}/ab_blocks.csv，廣播 "calibration done"
-  3. game.swap_in_new_models()：等 vote flag 關閉 (Unity 不在快要投票的時間窗) 後才 reload_predictors
+  3. game.dump_predictions()：整份重寫 run{N}/predictions.csv (每個 block 都存，Ctrl+C 也不會全部遺失；進 Training 與回 Lobby 時也存)
+  4. game.swap_in_new_models()：沒有任何模型被微調且 live 模型沒變就略過 (不等、不 reload、swap_time 留空)；否則等 vote flag 關閉 (Unity 不在快要投票的時間窗) 後才 reload_predictors
 平常：A、B 兩個 predictor 執行緒同時讀同一份 EEG buffer，各自記錄預測 (時間、預測、機率)；只有 live 的送給 Unity
 ```
 
@@ -302,7 +303,7 @@ main loop 每 1 秒檢查一次旗標：
 **Checkpoint 位置與起點 (`--start_from`)**
 - `python/main/EEG/checkpoint_main/` 保留起始模型 (`cA_000`、`cB_000`、`model.pth`)，Unity 大廳仍列出這裡的模型。
 - 微調後的 `cA_NNN` / `cB_NNN` 存到 `real_time_data/sub{S}/ses{N}/checkpoints/`，第一個檔案是 `001`；編號一律取「現有最大編號 + 1」，最大的永遠是最新的 (刪掉中間的檔案也不會被補回)。
-- `--start_from session|base|subject` (預設 `session`)：`session` = 這個 session 最新的，沒有就用 base；`base` = 永遠從 `cA_000` / `cB_000` 開始；`subject` = 這個受試者編號最大、有 checkpoint 的 session 的最新一個。A、B 分開決定 (例如 `cA_009` 與 `cB_012`)，與 `--live_model`、`--start_model` 無關。
+- `--start_from session|base|subject` (預設 `session`)：`session` = 這個 session 最新的，沒有就用 base；`base` = 永遠從 `cA_000` / `cB_000` 開始；`subject` = 這個受試者編號最大、有 checkpoint 的 session 的最新一個。A、B 分開決定 (例如 `cA_009` 與 `cB_012`)，與 `--live_model`、`--start_model` 無關。**注意**：`subject` 時 A、B 各自往前找，所以可能來自不同 session (例如 A 來自 ses2、B 來自 ses1，A、B 各自 gate 時很正常)；這是預期行為。啟動時 `setup_args` 會印出 A、B 各自的來源資料夾，來自不同資料夾時多印一行 WARNING。
 
 **live 模型選擇 (`--live_model`)**
 - `A` / `B`：固定。

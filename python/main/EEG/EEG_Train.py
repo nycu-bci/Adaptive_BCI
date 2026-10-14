@@ -317,6 +317,7 @@ class EEGFineTunePipeline:
         self.block = 0
         self.run_counts = {"A": [0, 0], "B": [0, 0]}  # 本 run 的 [Unity 式正確 trial 數, 計分 trial 數]，global_value.runCount 改變時重設
         self.counter_run = None
+        self.models_changed = False  # 最近一次 run_calibration 有沒有任何模型被微調或 live 模型改變 (沒有的話不用重新載入權重)
         self.last_row = None  # 最近一個 block 寫進 ab_blocks.csv 的位置，載入新權重後補上 swap_time
 
     def init_pipeline(self):
@@ -325,6 +326,7 @@ class EEGFineTunePipeline:
             slot.init(self.batch_size, self.epochs, self.lr)
 
     def run_calibration(self, seed=42):
+        self.models_changed = False
         trials, global_value.last_block_trials = global_value.last_block_trials, None
         if not trials or not global_value.train_np_data:  # 這次沒有存到新資料（舊資料不重複訓練、不重複計分）
             print(f"{config.TAGS.WARNING.value} 無新的校正資料，略過微調")
@@ -350,6 +352,7 @@ class EEGFineTunePipeline:
         train_data = torch.load(latest_data_path, map_location="cpu", weights_only=False)
 
         scores, per_trial = score_block(trials)  # 微調前計分：live 模型用 Unity 的結果，另一個模型用同一時間的 Unity 式投票
+        live_before = global_value.live_model
         self._decide_live(scores)
         gates = self._gates(scores)
         failures = self._failures_per_model(train_data, per_trial)
@@ -371,6 +374,7 @@ class EEGFineTunePipeline:
         for t in threads:
             t.join()
         ft_seconds = time.perf_counter() - start
+        self.models_changed = any(trained.values()) or global_value.live_model != live_before
 
         global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
         self._log_block(scores, failed, trained, ft_seconds)

@@ -206,3 +206,13 @@ Deviations and choices the plan did not fix:
 - `else/pretraining/plot_phase2_overwrite.py` still mentions the deleted `phase2_calibration_sim.py` (it only reads that script's output); not touched.
 - `run_braindecode_training` (non-A/B path) still calls `get_next_version_path(NOW_TRAINED_CHECKPOINT)`; with the highest + 1 rule it now starts at `c_001` in `checkpoint_main/` when no `c_NNN` exists there.
 - `unity_noVR/Assets/StreamingAssets/config.json` and `unity/.../config.json` were not changed (the Python side reads `python/config.json` first).
+
+## Review fixes
+
+A code review of the implementation led to these changes (details in `docs/CHANGELOG.md`, 2026-10-14 review fixes):
+
+1. The Python-side trigger uses a per-run flag `is_calibration_run` (set on the `Calibration` stage message) instead of the stage string, because Unity switches to `MI` right after `Calibration`.
+2. `swap_in_new_models` is skipped when no model trained and the live model did not change (`EEGFineTunePipeline.models_changed`).
+3. `predictions.csv` is also written after every processed block and in `go_to_training`.
+4. `--start_from subject` still resolves A and B independently; the start folders are printed and a warning is shown when they differ.
+5. `create_MInp.py` takes `--success_cut_count` instead of a code edit.
