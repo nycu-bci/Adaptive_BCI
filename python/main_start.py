@@ -1,4 +1,4 @@
-# python python/main_start.py --subject 01 --session 1 --live_model auto   (live_model: A | B | auto, default A)
+# python python/main_start.py --subject 01 --session 1 --live_model auto --start_from session   (live_model: A | B | auto, default A; start_from: session | base | subject, default session)
 import os
 import sys
 import argparse
@@ -6,6 +6,7 @@ from datetime import datetime
 from functools import wraps
 import main.Utils.config as config
 import main.Utils.global_value as global_value
+from main.Utils.some_functions import resolve_start_checkpoint
 from main.game_state import Game
 
 
@@ -58,12 +59,15 @@ def main_flow():
 
 
 def setup_args():
-    """解析命令列參數並寫入 global_value (live 模型、受試者、session、接續的 run 編號)"""
+    """解析命令列參數並寫入 global_value (live 模型、受試者、session、接續的 run 編號、A/B 起點 checkpoint)"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--live_model", choices=["A", "B", "auto"], default="A",
                         help="哪個模型把預測送給 Unity；auto = 另一個模型連續 2 個 block trial accuracy 嚴格較高才切換")
     parser.add_argument("--start_model", choices=["A", "B"], default="A",
                         help="--live_model auto 時最初由哪個模型控制遊戲 (A / B 固定時忽略)")
+    parser.add_argument("--start_from", choices=["session", "base", "subject"], default="session",
+                        help="A、B 各自從哪個 checkpoint 開始：session = 這個 session 最新的，沒有就用 base；"
+                             "base = 永遠用 checkpoint_main 的 cA_000 / cB_000；subject = 這個受試者編號最大、有 checkpoint 的 session 的最新一個")
     parser.add_argument("--subject", required=True, help="受試者代號，例如 01、02")
     parser.add_argument("--session", required=True, help="session 代號，例如 1、2")
     args = parser.parse_args()
@@ -77,6 +81,11 @@ def setup_args():
     print(f"{config.TAGS.INFO.value} Subject {args.subject} Session {args.session} -> {session_dir} (next run: {global_value.runCount + 1})")
     global_value.LIVE_MODE = args.live_model
     global_value.live_model = args.start_model if args.live_model == "auto" else args.live_model
+    # A、B 分開決定起點 (例如 cA_009 和 cB_012)，與 --live_model / --start_model 無關
+    global_value.A_CHECKPOINT = resolve_start_checkpoint("cA_", args.start_from)
+    global_value.B_CHECKPOINT = resolve_start_checkpoint("cB_", args.start_from)
+    global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
+    print(f"{config.TAGS.INFO.value} start_from={args.start_from}: A={global_value.A_CHECKPOINT} B={global_value.B_CHECKPOINT}")
 
 
 if __name__ == "__main__":

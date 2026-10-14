@@ -12,6 +12,8 @@ from main.Utils.file_pointer_reader import readCsvFromPointer, readLogFromPointe
 from main.EEG.data_process_np import EEGDataLoader
 from main.EEG.EEG_Train import arrange_by_label
 from main.Utils.some_functions import rename_file_with_time
+from main.Utils import trial_scoring
+from main.Utils import trial_scoring
 import torch
 import numpy as np
 import os
@@ -56,6 +58,10 @@ class GameState(ABC):
 
         game.eeg_reader.end_read_eeg_thread()
         game.unity_reader.stop_and_save_log()
+        try:
+            trial_scoring.dump_predictions()
+        except Exception as e:
+            print(f"{config.TAGS.WARNING.value} predictions.csv 寫入失敗: {e}")
 
         print(f"\n{config.TAGS.INFO.value} 現在返回 Lobby。")
         game.change_state(LobbyState())
@@ -71,6 +77,7 @@ class LobbyState(GameState):
 
     def start(self, game):
         global_value.runCount += 1
+        global_value.reset_run_state()
         print(f"\n{config.TAGS.INFO.value} [DEBUG] 目前 Run 編號: {global_value.runCount}")
         game.resetFilePointers()  # 新 run 重設 pointer
         game.reload_predictors()
@@ -140,7 +147,7 @@ class CalibrationState(GameState):
             game.ft_pipeline.run_calibration()
 
             # game.eeg_predictor.end_predict_eeg_thread()
-            game.reload_predictors()
+            game.swap_in_new_models()
 
         if global_value.unity_marker_string_stage == config.GameSTATE.TRAIN.value:
             self.go_to_training(game)
@@ -192,7 +199,7 @@ class MIState(GameState):
             game.ft_pipeline.run_calibration()
 
             # game.eeg_predictor.end_predict_eeg_thread()
-            game.reload_predictors()
+            game.swap_in_new_models()
 
 
 class Game:
@@ -209,6 +216,7 @@ class Game:
 
         self.eeg_predictor = EEGPredictor(tcp_server=tcp_server, name="A", live=global_value.live_model == "A")  # csv
         self.eeg_predictor_b = EEGPredictor(tcp_server=tcp_server, name="B", live=global_value.live_model == "B")
+        global_value.broadcast_model = global_value.live_model
 
         self.ft_pipeline = EEGFineTunePipeline(tcp_server=tcp_server)
         self.train_pipeline = EEGTrainingPipeline(tcp_server=tcp_server)
@@ -225,7 +233,17 @@ class Game:
             predictor.update_check_point(getattr(global_value, f"{predictor.name}_CHECKPOINT"))
             predictor.live = predictor.name == global_value.live_model
             predictor.update_model()
+        global_value.broadcast_model = global_value.live_model  # 之後的投票由這個模型送出
         global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
+
+    def swap_in_new_models(self):
+        """微調完成後載入新權重：Unity 快要投票時 (vote flag 開著) 先等，避免一次投票混用新舊權重"""
+        if not trial_scoring.wait_vote_flag_off():
+            print(f"{config.TAGS.WARNING.value} vote flag 逾時未關閉，仍載入新權重")
+        swap_time = time.time()
+        global_value.last_swap_time = swap_time
+        self.reload_predictors()
+        self.ft_pipeline.record_swap(swap_time)
 
     def end_predictors(self):
         self.eeg_predictor.end_predict_eeg_thread()
@@ -334,11 +352,12 @@ class Game:
 
         # 6. 轉換格式並存為 .pt
         xData, yData, failuresData = loader.get_eeg_trial_channel_sample_np()
+        _, _, trialIds = arrange_by_label(xData, yData, loader.get_trial_ids_np())  # 與 trial 同一個排列，之後才對得上每個 trial 的結果
         xData, yData, failuresData = arrange_by_label(xData, yData, failuresData)
 
         dataName = rename_file_with_time(config.getRunPtFilename())
         global_value.train_np_data.append(dataName)
-        torch.save({'x_data': xData, 'y_data': yData, 'failures': failuresData}, dataName)
+        torch.save({'x_data': xData, 'y_data': yData, 'failures': failuresData, 'trial_ids': trialIds}, dataName)
         global_value.last_block_trials = trials  # run_calibration 用來替 A/B 兩個模型計分
 
         print(f"{config.TAGS.INFO.value} [DEBUG] saveDataAsPtFromPointer: "

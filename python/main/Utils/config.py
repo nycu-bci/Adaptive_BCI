@@ -85,7 +85,7 @@ N_Class = 2  # left 1, right 0
 USE_MODEL = SCCNet
 LOAD_MODEL_PARAM = dict(samples=SAMPLE_RATE, channels=N_CHANNELS, n_classes=N_Class, sfreq=SAMPLE_RATE)
 verbose = False
-PREDICTION_LOG_OFFSET_S = float(eeg_cfg.get("prediction_log_offset_s", 0.47))  # END - 5th (brain) CUT, measured on run 35/s1/run1
+PREDICTION_LOG_OFFSET_S = float(eeg_cfg.get("prediction_log_offset_s", 0.70))  # END - brain vote (CUT / WRONG_CUT), median 0.698 s; only used when a trial has no vote line
 
 
 def channel_positions(n_chans):
@@ -98,6 +98,7 @@ group_note_num = int(game_cfg.get("group_note_num", 5))
 cube_space_time = float(game_cfg.get("cube_space_time", 0.7))
 trial_train_interval = int(game_cfg.get("trial_train_interval", 4))
 adaptive_model = bool(game_cfg.get("adaptive_model", False))
+SUCCESS_CUT_COUNT = int(game_cfg.get("success_cut_count", 1))  # trial 成功所需的 CUT 數：新 log (一次腦波投票一個 CUT) 為 1，舊資料為 5
 
 # --- 8. 線上自適應訓練參數 ---
 adapt_cfg = JSON_CONFIG.get("online_adaptation", {})
@@ -105,6 +106,9 @@ adaption_batch_size = int(adapt_cfg.get("batch_size", 8))
 adaption_learning_rate = float(adapt_cfg.get("learning_rate", 1e-3))
 adaption_epochs = int(adapt_cfg.get("epochs", 4))
 adaption_use_val = bool(adapt_cfg.get("use_val", True))
+FINETUNE_ACC_THRESHOLD = float(adapt_cfg.get("finetune_acc_threshold", 0.75))  # 模型本 run 的 Unity 式正確率低於這個值，且本 block 有錯，才微調
+VOTE_OFFSET_S = float(adapt_cfg.get("vote_offset_s", 4.25))  # START 到 Unity 投票的秒數 (run 第一個 trial 用，之後用實測值)
+SWAP_GUARD_S = float(adapt_cfg.get("swap_guard_s", 1.5))  # 投票前多久開始不換新權重
 SWITCH_STREAK = max(1, int(adapt_cfg.get("switch_streak", 2)))  # --live_model auto：另一個模型連續幾個 block 的 trial accuracy 嚴格較高才切換
 
 # --- 9. 檔案目錄設定 (跨平台標準寫法) ---
@@ -143,6 +147,13 @@ def getSessionDir():
     if subject and session:
         return os.path.join(__REALTIME_BASE_FILE, f"sub{subject}", f"ses{session}")
     return __REALTIME_BASE_FILE
+
+
+def getSessionCheckpointDir():
+    """微調後的 cA_NNN / cB_NNN 存放處：sub{S}/ses{N}/checkpoints"""
+    d = os.path.join(getSessionDir(), "checkpoints")
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
 def getRunDataDir():

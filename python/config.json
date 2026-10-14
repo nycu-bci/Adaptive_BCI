@@ -25,6 +25,7 @@
     "is_simulated_eeg": false,
     "is_simulated_unity": false,
     "save_csv": true,
+    "prediction_log_offset_s": 0.70,
     "replay_buffer_limit": 384
   },
   "model_settings": {
@@ -36,13 +37,17 @@
     "trial_train_interval": 4,
     "group_note_num": 5,
     "cube_space_time": 0.7,
-    "adaptive_model": false
+    "adaptive_model": false,
+    "success_cut_count": 1
   },
   "online_adaptation": {
     "batch_size": 8,
     "learning_rate": 0.001,
     "epochs": 4,
     "use_val": true,
-    "switch_streak": 2
+    "switch_streak": 2,
+    "finetune_acc_threshold": 0.75,
+    "vote_offset_s": 4.25,
+    "swap_guard_s": 1.5
   }
 }

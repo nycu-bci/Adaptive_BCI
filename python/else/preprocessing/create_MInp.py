@@ -21,6 +21,8 @@ for p in [current_dir, project_root, os.path.join(project_root, "utils")]:
 
 from common_utils import arrange_by_label, CHANNEL_CONFIGS
 
+SUCCESS_CUT_COUNT = 1  # 與 python/config.json game_settings.success_cut_count 相同；舊資料 (每個 trial 5 個 CUT) 改成 5
+
 
 class EEGDataLoader:
     def __init__(self, file_paths, log_paths, channel_index, fs=500):
@@ -58,7 +60,7 @@ class EEGDataLoader:
 
     def _parse_log_file(self, path):
         trials = {}
-        pat = re.compile(r'Trial\s+(\d+)\s+(START|CUT|END):\s*([\d\.]+)(?:\s+LABEL:\s*(\d+))?', re.IGNORECASE)
+        pat = re.compile(r'Trial\s+(\d+)\s+(START|CUT|WRONG_CUT|END):\s*([\d\.]+)(?:\s+LABEL:\s*(\d+))?', re.IGNORECASE)
         with open(path, 'r', encoding='utf-8', errors='ignore') as f:
             for line in f:
                 m = pat.match(line.strip())
@@ -94,7 +96,7 @@ class EEGDataLoader:
             t = trials[idx]
             if 'start' in t and 'end' in t and 'label' in t:
                 cut_list = t.get('cut', [])
-                is_fail = (len(cut_list) < 5)
+                is_fail = ('wrong_cut' in t) or len(cut_list) < SUCCESS_CUT_COUNT
                 start_rel = t['start'] - self.rec_epoch
                 end_rel = t['end'] - self.rec_epoch
                 i0 = np.searchsorted(timestamps, start_rel, side='left')

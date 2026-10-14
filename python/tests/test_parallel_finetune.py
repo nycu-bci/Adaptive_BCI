@@ -1,7 +1,8 @@
 """
-A/B 雙模型平行微調、live 切換規則、MODEL_PREDICTION log 的測試 (不需要 Unity / EEG 裝置，用暫存資料夾)。
+A/B 雙模型平行微調、Unity 式計分、每個模型自己的微調 gate、vote flag、checkpoint 編號的測試
+(不需要 Unity / EEG 裝置，用暫存資料夾)。
 
-用法：/opt/anaconda3/envs/AdenVRBCI/bin/python python/tests/test_parallel_finetune.py   (或 pytest 這個檔案)
+用法：C:\\Users\\aiden\\anaconda3\\envs\\VRBCIenv\\python.exe python/tests/test_parallel_finetune.py   (或 pytest 這個檔案)
 """
 import io
 import os
@@ -11,21 +12,30 @@ import time
 import hashlib
 import tempfile
 import threading
+import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np
 import torch
+from torch.utils.data import TensorDataset
 
 import main.Utils.config as config
 import main.Utils.global_value as gv
 import main.Utils.trial_scoring as ts
 from main.EEG.models import SCCNet
 from main.EEG.EEGPrediction import EEGPredictor
-from main.EEG.EEG_Train import EEGFineTunePipeline
+from main.EEG.EEG_Train import EEGFineTunePipeline, arrange_by_label, prepare_calibration_dataset
+from main.EEG.MI_train import ReplayBuffer
+from main.EEG.data_process_np import EEGDataLoader
 from main.Utils.UnityMarkerReader import UnityTCPReader
 from main.Utils.file_pointer_reader import readLogFromPointer
+from main.Utils.some_functions import get_next_version_path, resolve_start_checkpoint
 
-LIVE_PATTERN = re.compile(r'Trial\s+(\d+)\s+(START|CUT|END):\s*([\d\.]+)(?:\s+LABEL:\s*(\d+))?', re.IGNORECASE)
+LIVE_PATTERN = re.compile(r'Trial\s+(\d+)\s+(START|CUT|WRONG_CUT|END):\s*([\d\.]+)(?:\s+LABEL:\s*(\d+))?', re.IGNORECASE)
+STATE_KEYS = ("A_CHECKPOINT", "B_CHECKPOINT", "NOW_TRAINED_CHECKPOINT", "LIVE_MODE", "live_model", "train_np_data",
+              "last_block_trials", "eeg_buffer", "broadcast_model", "trial_live", "trial_start_ts", "run_mode",
+              "runCount", "vote_on_at", "measured_vote_offset", "unity_marker_string_calibration",
+              "unity_marker_string_stage", "subject", "session")
 
 
 def make_ckpt(path, n_chans, seed=0):
@@ -39,44 +49,82 @@ class Env:
 
     def __init__(self):
         self.dir = tempfile.mkdtemp()
-        self.saved = {k: getattr(gv, k) for k in
-                      ("A_CHECKPOINT", "B_CHECKPOINT", "NOW_TRAINED_CHECKPOINT", "LIVE_MODE", "live_model",
-                       "train_np_data", "last_block_trials", "eeg_buffer")}
-        self.saved_cfg = (config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir)
+        self.ckpt_dir = os.path.join(self.dir, "checkpoints")  # 微調後的 cA_NNN / cB_NNN (config.getSessionCheckpointDir)
+        os.makedirs(self.ckpt_dir)
+        self.saved = {k: getattr(gv, k) for k in STATE_KEYS}
+        self.saved_cfg = (config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir, config.getSessionCheckpointDir)
         gv.A_CHECKPOINT = os.path.join(self.dir, "cA_000.pth")
         gv.B_CHECKPOINT = os.path.join(self.dir, "cB_000.pth")
         gv.NOW_TRAINED_CHECKPOINT = gv.A_CHECKPOINT
-        gv.LIVE_MODE, gv.live_model = "A", "A"
+        gv.LIVE_MODE, gv.live_model, gv.broadcast_model = "A", "A", "A"
         gv.train_np_data, gv.last_block_trials = [], None
+        gv.trial_live, gv.trial_start_ts, gv.run_mode, gv.runCount = {}, {}, "", 1
+        gv.vote_on_at = gv.measured_vote_offset = None
+        gv.unity_marker_string_calibration = ""
         for log in gv.prediction_logs.values():
             log.clear()
         config.EEG_CHECKPOINT_TMP_BASE_FILE = os.path.join(self.dir, "tmp") + os.sep
         os.makedirs(config.EEG_CHECKPOINT_TMP_BASE_FILE)
         config.getRunDataDir = lambda: self.dir
+        config.getSessionCheckpointDir = lambda: self.ckpt_dir
         make_ckpt(gv.A_CHECKPOINT, 22)  # 預訓練 A：22 通道
 
     def close(self):
         for k, v in self.saved.items():
             setattr(gv, k, v)
-        config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir = self.saved_cfg
+        config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir, config.getSessionCheckpointDir = self.saved_cfg
 
-    def new_block(self, t0, seed):
-        """產生一個 4-trial block：.pt、trial 時間/標籤、兩個模型在 trial 期間的假 live 預測"""
+    def new_block(self, t0, seed, a_ok=(False,) * 4, b_ok=(False,) * 4, reverse=False):
+        """
+        產生一個 4-trial block：.pt、trial 時間/標籤/投票、兩個模型的假預測。
+        a_ok：live 的 A 每個 trial 是否被 Unity 判對 (CUT / WRONG_CUT)；b_ok：B 的 Unity 式投票是否對。
+        reverse=True 時 .pt 裡的 trial 順序倒過來 (測 trial_ids 對齊)。
+        """
         rng = np.random.default_rng(seed)
         y = np.array([0, 1, 0, 1])
+        ids = np.arange(4)
+        x = rng.standard_normal((4, config.N_CHANNELS, 1000))
+        fails = np.array([not ok for ok in a_ok])
+        if reverse:
+            x, y_pt, fails_pt, ids = x[::-1], y[::-1], fails[::-1], ids[::-1]
+        else:
+            y_pt, fails_pt = y, fails
         path = os.path.join(self.dir, f"data_{seed}.pt")
-        torch.save({"x_data": rng.standard_normal((4, config.N_CHANNELS, 1000)),
-                    "y_data": y, "failures": np.zeros(4)}, path)
+        torch.save({"x_data": np.ascontiguousarray(x), "y_data": np.ascontiguousarray(y_pt),
+                    "failures": np.ascontiguousarray(fails_pt), "trial_ids": np.ascontiguousarray(ids)}, path)
         gv.train_np_data.append(path)
-        trials = {i: {"start": t0 + 10 * i, "end": t0 + 10 * i + 6, "label": int(y[i])} for i in range(4)}
+        trials = {}
+        for i in range(4):
+            start = t0 + 10 * i
+            t = {"start": start, "end": start + 4.95, "label": int(y[i])}
+            if a_ok[i]:
+                t["cut"] = [start + 4.25]
+            else:
+                t["wrong_cut"] = start + 4.25
+            trials[i] = t
         gv.last_block_trials = trials
         with gv.prediction_log_lock:
             for i, t in trials.items():
-                for k in range(20):
-                    tt = t["start"] + 0.3 * k
-                    gv.prediction_logs["A"].append((tt, t["label"], 0.9 if t["label"] else 0.1))      # A 全對
-                    gv.prediction_logs["B"].append((tt, 1 - t["label"], 0.1 if t["label"] else 0.9))  # B 全錯
+                for k in range(120):  # 投票前 >= 100 個預測，Unity 式投票只看這個 trial 自己的預測
+                    tt = t["start"] + 0.035 * k
+                    pa = t["label"] if a_ok[i] else 1 - t["label"]
+                    pb = t["label"] if b_ok[i] else 1 - t["label"]
+                    gv.prediction_logs["A"].append((tt, pa, 0.9 if pa else 0.1))
+                    gv.prediction_logs["B"].append((tt, pb, 0.9 if pb else 0.1))
         return trials
+
+
+def ckpt_files(env):
+    return sorted(f for f in os.listdir(env.ckpt_dir))
+
+
+def abrows(env):
+    return [r.split(",") for r in open(os.path.join(env.dir, "ab_blocks.csv")).read().splitlines()]
+
+
+def buffer_total(slot):
+    tr, va = slot.buffer.sizes()
+    return sum(tr.values()), sum(va.values())
 
 
 def test_unity_vote_matches_autosaber():
@@ -101,16 +149,40 @@ def test_window_vote_tie_uses_mean_probability():
 
 def test_model_prediction_suffix_and_parse():
     logs = {"A": [(100.0 + 0.01 * i, 1, 0.9) for i in range(200)], "B": []}
-    gv.live_model = "A"
-    suffix = ts.model_prediction_suffix(102.47, logs)
+    gv.live_model, gv.broadcast_model = "A", ""
+    suffix = ts.model_prediction_suffix(102.70, logs)             # 沒有投票時間：AT = END - 0.70
     assert suffix == "MODEL_PREDICTION: A=1 B=NA LIVE=A AT: 102.000", suffix
-    line = f"Trial 2 END: 102.470 LABEL: 0 {suffix}"
+    suffix = ts.model_prediction_suffix(102.70, logs, vote_ts=101.5, live="B")   # 有投票時間：AT = 投票時間
+    assert suffix == "MODEL_PREDICTION: A=1 B=NA LIVE=B AT: 101.500", suffix
+    line = f"Trial 2 END: 102.700 LABEL: 0 {suffix}"
     m = LIVE_PATTERN.match(line)
-    assert m and float(m.group(3)) == 102.47 and m.group(4) == "0"
+    assert m and float(m.group(3)) == 102.7 and m.group(4) == "0"
 
 
-def test_end_line_written_only_on_end():
-    gv.live_model = "A"
+def test_score_block_from_cut_wrong_cut_and_fallback():
+    logs = {"A": [(100.0 + 0.1 * i, 1, 0.9) for i in range(400)],     # A 一直預測 1
+            "B": [(100.0 + 0.1 * i, 0, 0.1) for i in range(400)]}     # B 一直預測 0
+    trials = {
+        0: {"end": 105.0, "label": 1, "cut": [104.3]},               # live A，CUT -> A 對；B 預測 0 -> 錯
+        1: {"end": 115.0, "label": 0, "wrong_cut": 114.3},           # live A，WRONG_CUT -> A 錯；B 預測 0 -> 對
+        2: {"end": 125.0, "label": 1},                               # live B，沒有任何投票行 -> B 錯 (沒有 CUT)；A 重算 -> 對
+        3: {"label": 1},                                             # 沒有 END：不計分
+    }
+    scores, per = ts.score_block(trials, logs, {0: "A", 1: "A", 2: "B"})
+    assert scores == {"A": (2, 3), "B": (1, 3)}, scores
+    assert per[0]["A"] is True and per[0]["B"] is False and per[0]["vote_ts"] == 104.3
+    assert per[1]["A"] is False and per[1]["B"] is True and per[1]["vote_ts"] == 114.3
+    assert per[2]["live"] == "B" and per[2]["B"] is False and per[2]["A"] is True
+    assert abs(per[2]["vote_ts"] - (125.0 - config.PREDICTION_LOG_OFFSET_S)) < 1e-9 and 3 not in per
+    # 另一個模型在投票時間之前沒有足夠預測 -> 無法計分
+    scores, per = ts.score_block({0: {"end": 90.0, "label": 1, "cut": [89.0]}}, logs, {0: "A"})
+    assert per[0]["B"] is None and scores["B"] == (0, 0) and scores["A"] == (1, 1)
+    assert config.PREDICTION_LOG_OFFSET_S == 0.70
+
+
+def test_end_line_written_only_on_end_and_at_is_vote_time():
+    gv.live_model = gv.broadcast_model = "A"
+    gv.trial_live, gv.trial_start_ts, gv.run_mode = {}, {}, ""
     reader = UnityTCPReader()
     reader.csv_file = io.StringIO()
     now = time.time()
@@ -120,21 +192,28 @@ def test_end_line_written_only_on_end():
         for k in range(200):
             gv.prediction_logs["A"].append((now - 3 + 0.01 * k, 1, 0.9))
             gv.prediction_logs["B"].append((now - 3 + 0.01 * k, 0, 0.1))
-    gv.run_mode = ""
-    for msg in (f"Trial 0 START: {now - 3:.3f} LABEL: 1 MODE: Adaptive", f"Trial 0 CUT: {now - 1:.3f}",
-                f"Trial 0 END: {now:.3f} LABEL: 1", "Close eyes: 123.456"):
+    msgs = (f"Trial 0 START: {now - 3:.3f} LABEL: 1 MODE: Adaptive", f"Trial 0 CUT: {now - 1:.3f}",
+            f"Trial 0 END: {now:.3f} LABEL: 1", "Close eyes: 123.456",
+            f"Trial 1 START: {now + 1:.3f} LABEL: 0 MODE: Adaptive", f"Trial 1 WRONG_CUT: {now + 2:.3f}",
+            f"Trial 1 END: {now + 3:.3f} LABEL: 0",
+            f"Trial 2 START: {now + 4:.3f} LABEL: 0 MODE: Adaptive", f"Trial 2 END: {now + 8:.3f} LABEL: 0")
+    for msg in msgs:
         reader.process_message(msg, None)
     lines = reader.csv_file.getvalue().splitlines()
     assert lines[0].endswith("LABEL: 1 MODE: Adaptive") and "MODEL_PREDICTION" not in lines[0]
     assert gv.run_mode == "Adaptive"
     assert lines[1] == f"Trial 0 CUT: {now - 1:.3f}"
-    assert lines[2].startswith(f"Trial 0 END: {now:.3f} LABEL: 1 MODEL_PREDICTION: A=1 B=0 LIVE=A AT: ")
+    assert lines[2].startswith(f"Trial 0 END: {now:.3f} LABEL: 1 MODEL_PREDICTION: A=1 B=0 LIVE=A AT: {now - 1:.3f}"), lines[2]
     assert lines[3] == "Close eyes: 123.456"
+    assert lines[5] == f"Trial 1 WRONG_CUT: {now + 2:.3f}"                       # WRONG_CUT 會寫進 log
+    assert lines[6].endswith(f"LIVE=A AT: {now + 2:.3f}"), lines[6]
+    assert lines[8].endswith(f"AT: {now + 8 - config.PREDICTION_LOG_OFFSET_S:.3f}"), lines[8]  # 沒有投票行 -> END - 0.70
 
     path = os.path.join(tempfile.mkdtemp(), "log.txt")
     open(path, "w").write("\n".join(lines) + "\n")
     trials, _, n = readLogFromPointer(path, 0)
-    assert n == 4 and trials[0]["label"] == 1 and "start" in trials[0] and "end" in trials[0] and len(trials[0]["cut"]) == 1
+    assert n == 9 and trials[0]["label"] == 1 and "start" in trials[0] and "end" in trials[0] and len(trials[0]["cut"]) == 1
+    assert abs(trials[1]["wrong_cut"] - (now + 2)) < 1e-3 and "cut" not in trials[1]
 
 
 def test_run_dir_uses_subject_and_session():
@@ -148,6 +227,7 @@ def test_run_dir_uses_subject_and_session():
         gv.subject, gv.session = "01", "3"
         assert config.getRunDataDir() == os.path.join(base, "sub01", "ses3", "run2")
         assert os.path.isdir(os.path.join(base, "sub01", "ses3", "run2"))
+        assert config.getSessionCheckpointDir() == os.path.join(base, "sub01", "ses3", "checkpoints")
     finally:
         setattr(config, "__REALTIME_BASE_FILE", saved[0])
         gv.subject, gv.session, gv.runCount = saved[1:]
@@ -171,12 +251,31 @@ def test_switch_rule_strict_two_in_a_row():
         env.close()
 
 
+def test_streak_switching_with_unity_based_scores():
+    env = Env()
+    try:
+        gv.LIVE_MODE = "auto"
+        pipe = EEGFineTunePipeline()
+        pipe.init_pipeline()
+        bad, good = (False,) * 4, (True,) * 4
+        env.new_block(1_000_000.0, 1, a_ok=bad, b_ok=good)       # A (live) 被 Unity 判 0/4，B 重算 4/4
+        pipe.run_calibration()
+        assert gv.live_model == "A" and pipe.streak == 1
+        env.new_block(1_000_100.0, 2, a_ok=bad, b_ok=good)       # 還沒 reload，broadcast 仍是 A -> 第二次 -> 切換
+        pipe.run_calibration()
+        assert gv.live_model == "B" and pipe.streak == 0 and gv.broadcast_model == "A"
+        rows = abrows(env)
+        assert rows[1][2:4] == ["0", "4"] and rows[2][2:4] == ["0", "4"]
+    finally:
+        env.close()
+
+
 def test_parallel_finetune_two_chains_and_stale_guard():
     env = Env()
     try:
         pred_b = EEGPredictor(tcp_server=None, name="B", live=False)  # 檔案不存在 -> 產生 32 通道隨機 cB_000
         assert os.path.exists(gv.B_CHECKPOINT)
-        assert torch.load(gv.B_CHECKPOINT, map_location="cpu")["n_chans"] == config.N_CHANNELS
+        assert torch.load(gv.B_CHECKPOINT, map_location="cpu", weights_only=False)["n_chans"] == config.N_CHANNELS
         a_before = hashlib.md5(open(gv.A_CHECKPOINT, "rb").read()).hexdigest()
 
         pipe = EEGFineTunePipeline(tcp_server=None)
@@ -185,45 +284,323 @@ def test_parallel_finetune_two_chains_and_stale_guard():
         assert pipe.slots["A"].buffer is not pipe.slots["B"].buffer
 
         t0 = 1_000_000.0
-        env.new_block(t0, seed=1)
+        a_ok = (True, False, False, False)   # A 1/4 -> 累計 < 0.75 且有錯 -> 微調
+        env.new_block(t0, seed=1, a_ok=a_ok)
         pipe.run_calibration()
-        env.new_block(t0 + 100, seed=2)
+        env.new_block(t0 + 100, seed=2, a_ok=a_ok)
         pipe.run_calibration()
 
-        names = sorted(os.listdir(env.dir))
-        for f in ("cA_001.pth", "cA_002.pth", "cB_001.pth", "cB_002.pth", "ab_blocks.csv"):
-            assert f in names, (f, names)
-        ck = lambda f: torch.load(os.path.join(env.dir, f), map_location="cpu")
+        assert ckpt_files(env) == ["cA_001.pth", "cA_002.pth", "cB_001.pth", "cB_002.pth"], ckpt_files(env)
+        assert "ab_blocks.csv" in os.listdir(env.dir)
+        ck = lambda f: torch.load(os.path.join(env.ckpt_dir, f), map_location="cpu", weights_only=False)
         assert ck("cA_002.pth")["n_chans"] == 22 and ck("cB_002.pth")["n_chans"] == config.N_CHANNELS
-        assert gv.A_CHECKPOINT.endswith("cA_002.pth") and gv.B_CHECKPOINT.endswith("cB_002.pth")
+        assert gv.A_CHECKPOINT == os.path.join(env.ckpt_dir, "cA_002.pth") and gv.B_CHECKPOINT.endswith("cB_002.pth")
         assert gv.NOW_TRAINED_CHECKPOINT == gv.A_CHECKPOINT                    # live = A
         assert hashlib.md5(open(os.path.join(env.dir, "cA_000.pth"), "rb").read()).hexdigest() == a_before
         # 各自的 replay buffer、各自的暫存 checkpoint
-        n_a = sum(len(v) for v in pipe.slots["A"].buffer.values())
-        n_b = sum(len(v) for v in pipe.slots["B"].buffer.values())
-        assert n_a == n_b > 0 and pipe.slots["A"].buffer is gv.replay_buffer
+        assert buffer_total(pipe.slots["A"]) == buffer_total(pipe.slots["B"]) and buffer_total(pipe.slots["A"])[0] == 48
         tmp = os.listdir(config.EEG_CHECKPOINT_TMP_BASE_FILE)
         assert "ftA-best.pth" in tmp and "ftB-best.pth" in tmp
-        # A 的預測全對、B 全錯 -> 計分正確
-        rows = open(os.path.join(env.dir, "ab_blocks.csv")).read().splitlines()
-        assert len(rows) == 3 and rows[1].split(",")[2:4] == ["4", "0"]
-        assert rows[0].endswith(",mode") and rows[1].endswith(f",{gv.run_mode}")
+        # A：Unity 判 1/4；B：重算全錯 0/4
+        rows = abrows(env)
+        assert len(rows) == 3 and rows[1][2:4] == ["1", "0"]
+        assert rows[0] == EEGFineTunePipeline.HEADER and rows[0][:10][-1] == "mode"
+        assert rows[1][10:12] == ["1", "1"] and float(rows[1][12]) > 0 and rows[1][13] == ""
 
         # 舊資料保護：沒有新 block 時不訓練、不新增檔案，仍會廣播 calibration done
         sent = []
         pipe.tcp_server = type("T", (), {"broadcast": lambda self, m: sent.append(m)})()
-        before = sorted(os.listdir(env.dir))
+        before = ckpt_files(env)
         pipe.run_calibration()
-        assert sorted(os.listdir(env.dir)) == before and sent == [config.CALIBRATION_FINISH_STR]
+        assert ckpt_files(env) == before and sent == [config.CALIBRATION_FINISH_STR]
         assert pipe.block == 2
         # B 變成 live：NOW_TRAINED_CHECKPOINT 指向 B 的鏈
         gv.LIVE_MODE = "B"
-        env.new_block(t0 + 200, seed=3)
+        env.new_block(t0 + 200, seed=3, a_ok=a_ok)
         pipe.run_calibration()
         assert gv.live_model == "B" and gv.NOW_TRAINED_CHECKPOINT == gv.B_CHECKPOINT and gv.B_CHECKPOINT.endswith("cB_003.pth")
         del pred_b
     finally:
         env.close()
+
+
+def test_gate_matrix_and_buffers_always_grow():
+    cases = [  # (A 被 Unity 判對的 trial, B 重算對的 trial, A 微調, B 微調)
+        ((False,) * 4, (True,) * 4, 1, 0),
+        ((True,) * 4, (False,) * 4, 0, 1),
+        ((True,) * 4, (True,) * 4, 0, 0),
+        ((False,) * 4, (False,) * 4, 1, 1),
+    ]
+    for a_ok, b_ok, want_a, want_b in cases:
+        env = Env()
+        try:
+            make_ckpt(gv.B_CHECKPOINT, config.N_CHANNELS, seed=1)
+            pipe = EEGFineTunePipeline()
+            pipe.init_pipeline()
+            env.new_block(1_000_000.0, 7, a_ok=a_ok, b_ok=b_ok)
+            pipe.run_calibration()
+            want = sorted([f"cA_001.pth"] * want_a + [f"cB_001.pth"] * want_b)
+            assert ckpt_files(env) == want, (a_ok, b_ok, ckpt_files(env))
+            row = abrows(env)[1]
+            assert row[10:12] == [str(want_a), str(want_b)], row
+            assert buffer_total(pipe.slots["A"])[0] == 24 and buffer_total(pipe.slots["B"])[0] == 24  # 兩個 buffer 都收到這個 block
+            if not want_a:
+                assert gv.A_CHECKPOINT == os.path.join(env.dir, "cA_000.pth")
+        finally:
+            env.close()
+
+
+def test_gate_needs_run_accuracy_below_threshold_and_resets_per_run():
+    env = Env()
+    try:
+        make_ckpt(gv.B_CHECKPOINT, config.N_CHANNELS, seed=1)
+        pipe = EEGFineTunePipeline()
+        pipe.init_pipeline()
+        good = (True,) * 4
+        ft = lambda: abrows(env)[-1][10:12]
+        env.new_block(1_000_000.0, 1, a_ok=good, b_ok=good)
+        pipe.run_calibration(); assert ft() == ["0", "0"]
+        env.new_block(1_000_100.0, 2, a_ok=(True, True, True, False), b_ok=good)  # 累計 7/8 = 0.875 >= 0.75，有錯也不訓練
+        pipe.run_calibration(); assert ft() == ["0", "0"]
+        env.new_block(1_000_200.0, 3, a_ok=(True, False, False, False), b_ok=good)  # 累計 8/12 = 0.67 < 0.75 -> A 訓練
+        pipe.run_calibration(); assert ft() == ["1", "0"]
+        assert pipe.run_counts["A"] == [8, 12] and pipe.run_counts["B"] == [12, 12]
+        gv.runCount += 1                                                         # 新 run：累計重設
+        env.new_block(1_000_300.0, 4, a_ok=(True, True, True, False), b_ok=good)  # 3/4 = 0.75，不 < 0.75
+        pipe.run_calibration(); assert ft() == ["0", "0"] and pipe.run_counts["A"] == [3, 4]
+        env.new_block(1_000_400.0, 5, a_ok=(False, False, True, True), b_ok=good)  # 累計 5/8
+        pipe.run_calibration(); assert ft() == ["1", "0"]
+    finally:
+        env.close()
+
+
+def test_failure_flag_per_model_and_trial_ids_alignment():
+    env = Env()
+    try:
+        make_ckpt(gv.B_CHECKPOINT, config.N_CHANNELS, seed=1)
+        pipe = EEGFineTunePipeline()
+        pipe.init_pipeline()
+        # trial 1 (label 1) A 被判錯；trial 0 (label 0) B 重算錯；.pt 裡的順序倒過來；兩個模型都 >= 0.75，不訓練，只看 buffer
+        env.new_block(1_000_000.0, 3, a_ok=(True, False, True, True), b_ok=(False, True, True, True), reverse=True)
+        pipe.run_calibration()
+        assert ckpt_files(env) == []
+        weight_sum = lambda slot, c: float(sum(it[2] for it in slot.buffer.train[c]))
+        assert (weight_sum(pipe.slots["A"], 0), weight_sum(pipe.slots["A"], 1)) == (12.0, 18.0)   # A：trial 1 (label 1) 的 6 個 window 權重 2
+        assert (weight_sum(pipe.slots["B"], 0), weight_sum(pipe.slots["B"], 1)) == (18.0, 12.0)   # B：trial 0 (label 0)
+    finally:
+        env.close()
+
+
+def test_trial_ids_follow_arrange_by_label():
+    fs, labels = 500, [0, 0, 1, 0, 1, 1, 1, 0]
+    t = np.arange(0, 8 * 6 * fs) / fs
+    eeg = np.repeat(np.floor(t // 6)[:, None], 4, axis=1)               # 每個 trial 的訊號值 = trial 編號
+    trials = {i: {"start": 6.0 * i, "end": 6.0 * i + 4.95, "label": labels[i], "cut": [6.0 * i + 4.25]} for i in range(8)}
+    loader = EEGDataLoader([], [], channel_index=[0, 1, 2, 3])
+    loader.rec_epoch = 0.0
+    loader._extract_segments(eeg, t, trials)
+    x, y, f = loader.get_eeg_trial_channel_sample_np()
+    ids = loader.get_trial_ids_np()
+    assert list(ids) == list(range(8)) and x.shape[0] == 8
+    _, _, ids2 = arrange_by_label(x, y, ids)
+    x2, y2, f2 = arrange_by_label(x, y, f)
+    assert list(ids2) != list(ids)                                       # 真的被重排
+    for r in range(8):
+        assert round(float(x2[r].mean())) == ids2[r] and y2[r] == labels[ids2[r]]
+
+
+def test_failure_rule_cut_wrong_cut_and_old_logs():
+    fs = 500
+    t = np.arange(0, 5 * 6 * fs) / fs
+    eeg = np.zeros((len(t), 2))
+    def fails(trials):
+        loader = EEGDataLoader([], [], channel_index=[0, 1])
+        loader.rec_epoch = 0.0
+        loader._extract_segments(eeg, t, trials)
+        return [bool(v) for v in loader.failures]
+    mk = lambda i, **kw: dict({"start": 6.0 * i, "end": 6.0 * i + 4.95, "label": 0}, **kw)
+    trials = {0: mk(0, cut=[4.25]), 1: mk(1, wrong_cut=10.25), 2: mk(2), 3: mk(3, cut=[1, 2, 3, 4, 5]), 4: mk(4, cut=[1])}
+    assert fails(trials) == [False, True, True, False, False]          # success_cut_count = 1：有 CUT 就成功
+    old = config.SUCCESS_CUT_COUNT
+    try:
+        config.SUCCESS_CUT_COUNT = 5                                    # 舊資料：要 5 個 CUT
+        assert fails(trials) == [True, True, True, False, True]
+    finally:
+        config.SUCCESS_CUT_COUNT = old
+
+
+def test_replay_buffer_fifo_validation_cap_and_weights():
+    ds = lambda n, label, fail: TensorDataset(
+        torch.randn(n, 1, 2, 5), torch.nn.functional.one_hot(torch.full((n,), label), 2).float(), torch.full((n,), float(fail)))
+    buf = ReplayBuffer(limit=10, use_val=True)
+    assert buf.train_set() is None and buf.val_set() is None
+    buf.add(ds(8, 0, False))
+    assert buf.sizes() == ({0: 8, 1: 0}, {0: 4, 1: 0})                  # val 上限 int(10 * 0.4) = 4
+    buf.add(ds(5, 0, True))
+    buf.add(ds(3, 1, False))
+    assert buf.sizes() == ({0: 10, 1: 3}, {0: 4, 1: 3})
+    tr = buf.train_set()
+    assert len(tr) == 13
+    w = tr.tensors[2]
+    assert int((w == 2.0).sum()) == 5 and int((w == 1.0).sum()) == 8      # 最舊的 3 個 label-0 (權重 1) 被擠出
+    off = ReplayBuffer(limit=10, use_val=False)
+    off.add(ds(4, 1, False))
+    assert off.val_set() is None and off.sizes() == ({0: 0, 1: 4}, {0: 0, 1: 0})
+    full = ReplayBuffer()                                                # 預設值取自 config
+    assert full.limit == config.REPLAY_BUFFER_LIMIT
+
+
+def test_vote_flag_window_and_measured_offset():
+    env = Env()
+    try:
+        assert config.VOTE_OFFSET_S == 4.25 and config.SWAP_GUARD_S == 1.5
+        ts.on_trial_start(0, 100.0)                                      # 第一個 trial：用 config 的 4.25 - 1.5
+        assert gv.vote_on_at == 102.75
+        assert not ts.vote_flag_on(102.0) and ts.vote_flag_on(102.8)
+        ts.on_trial_vote(0, 104.30)                                      # 投票到達：關閉並量測 offset
+        assert not ts.vote_flag_on(103.0) and gv.vote_on_at is None
+        assert abs(gv.measured_vote_offset - 4.30) < 1e-9
+        ts.on_trial_start(1, 200.0)                                      # 之後用實測值
+        assert abs(gv.vote_on_at - (200.0 + 4.30 - 1.5)) < 1e-9
+        ts.on_trial_end(1)                                               # 沒有投票行：END 也要關
+        assert gv.vote_on_at is None and not ts.vote_flag_on(1e12)
+        gv.vote_on_at = 100.0                                            # 另一種歌曲：實測值蓋過 config
+        ts.on_trial_start(2, 300.0); ts.on_trial_vote(2, 303.1)
+        ts.on_trial_start(3, 400.0)
+        assert abs(gv.vote_on_at - (400.0 + 3.1 - 1.5)) < 1e-9
+        gv.reset_run_state()
+        assert gv.measured_vote_offset is None and gv.vote_on_at is None and gv.run_mode == "" and gv.trial_live == {}
+    finally:
+        env.close()
+
+
+def test_swap_waits_for_vote_flag_off():
+    env = Env()
+    try:
+        from main.game_state import Game
+        calls = []
+        game = types.SimpleNamespace(reload_predictors=lambda: calls.append(("reload", time.time())),
+                                     ft_pipeline=types.SimpleNamespace(record_swap=lambda t: calls.append(("swap", t))))
+        gv.vote_on_at = time.time() - 1                                  # 旗標開著
+        assert ts.wait_vote_flag_off(timeout=0.2) is False               # 逾時回傳 False，不會卡死
+        t_off = time.time() + 0.4
+        threading.Timer(0.4, lambda: setattr(gv, "vote_on_at", None)).start()
+        Game.swap_in_new_models(game)
+        assert calls[0][0] == "reload" and calls[0][1] >= t_off - 0.05   # 旗標關閉之後才載入
+        assert calls[1][0] == "swap" and gv.last_swap_time is not None
+        calls.clear()
+        gv.vote_on_at = None
+        Game.swap_in_new_models(game)                                    # 旗標關著：直接載入
+        assert [c[0] for c in calls] == ["reload", "swap"]
+    finally:
+        env.close()
+
+
+def test_record_swap_fills_last_block_row():
+    env = Env()
+    try:
+        make_ckpt(gv.B_CHECKPOINT, config.N_CHANNELS, seed=1)
+        pipe = EEGFineTunePipeline()
+        pipe.init_pipeline()
+        env.new_block(1_000_000.0, 1)
+        pipe.run_calibration()
+        pipe.record_swap(1234.5678)
+        assert abrows(env)[1][13] == "1234.568"
+        pipe.record_swap(999.0)                                          # 沒有新 block：不改
+        assert abrows(env)[1][13] == "1234.568"
+    finally:
+        env.close()
+
+
+def test_predictions_csv():
+    env = Env()
+    try:
+        with gv.prediction_log_lock:
+            gv.prediction_logs["A"].extend([(10.0, 0, 0.2), (20.0, 1, 0.8)])
+            gv.prediction_logs["B"].append((21.0, 1, 0.6))
+        path = ts.dump_predictions(since=15.0)
+        assert path == os.path.join(env.dir, "predictions.csv")
+        assert open(path).read().splitlines() == ["model,time,pred,prob1", "A,20.000,1,0.8000", "B,21.000,1,0.6000"]
+    finally:
+        env.close()
+
+
+def test_trigger_python_side_and_legacy_path():
+    env = Env()
+    try:
+        reader = UnityTCPReader()
+        reader.csv_file = io.StringIO()
+        flag = lambda: gv.unity_marker_string_calibration
+        now = time.time()
+
+        def trial(i, mode_text):
+            reader.process_message(f"Trial {i} START: {now + 10 * i:.3f} LABEL: 0{mode_text}", None)
+            reader.process_message(f"Trial {i} END: {now + 10 * i + 5:.3f} LABEL: 0", None)
+
+        # 舊版 Unity (START 沒有 MODE)：Python 不自己觸發，照舊跟著 Unity 的 calibration_start
+        for i in range(4):
+            trial(i, "")
+        assert flag() == "" and gv.run_mode == ""
+        reader.process_message(config.RECEIVE_UNITY_CALIBRATION_START_STR, None)
+        assert flag() == config.RECEIVE_UNITY_CALIBRATION_START_STR
+        gv.unity_marker_string_calibration = ""
+
+        # 新版 + Adaptive：第 4、8 個 trial 的 END (編號 3、7) 觸發，其他不觸發；Unity 的 calibration_start 被忽略
+        for i in range(3):
+            trial(i, " MODE: Adaptive")
+            assert flag() == ""
+        trial(3, " MODE: Adaptive")
+        assert flag() == config.RECEIVE_UNITY_CALIBRATION_START_STR
+        assert reader.csv_file.getvalue().splitlines()[-1].startswith("Trial 3 END")   # 觸發時 END 行已經寫進 log
+        gv.unity_marker_string_calibration = ""
+        reader.process_message(config.RECEIVE_UNITY_CALIBRATION_START_STR, None)
+        assert flag() == ""
+        trial(4, " MODE: Adaptive"); assert flag() == ""
+        trial(7, " MODE: Adaptive"); assert flag() == config.RECEIVE_UNITY_CALIBRATION_START_STR
+        gv.unity_marker_string_calibration = ""
+
+        # Static：不觸發 (除非現在是 Calibration 歌曲)
+        gv.unity_marker_string_stage = config.GameSTATE.MI.value
+        trial(3, " MODE: Static"); assert flag() == ""
+        gv.unity_marker_string_stage = config.GameSTATE.Calibration.value
+        trial(3, " MODE: Static"); assert flag() == config.RECEIVE_UNITY_CALIBRATION_START_STR
+    finally:
+        env.close()
+
+
+def test_start_from_choices_and_highest_plus_one_numbering():
+    base = tempfile.mkdtemp()
+    main_dir = tempfile.mkdtemp()
+    saved = (getattr(config, "__REALTIME_BASE_FILE"), config.EEG_CHECKPOINT_MAIN_BASE_FILE, gv.subject, gv.session)
+    touch = lambda d, names: [(os.makedirs(d, exist_ok=True), open(os.path.join(d, n), "w").close()) for n in names]
+    try:
+        setattr(config, "__REALTIME_BASE_FILE", base)
+        config.EEG_CHECKPOINT_MAIN_BASE_FILE = main_dir + os.sep
+        gv.subject = "01"
+        sub = os.path.join(base, "sub01")
+        touch(os.path.join(sub, "ses1", "checkpoints"), ["cA_001.pth", "cA_009.pth", "cB_012.pth", "cA_003.pth"])
+        touch(os.path.join(sub, "ses2", "checkpoints"), ["cA_001.pth"])
+        touch(os.path.join(sub, "ses4", "checkpoints"), [])
+        gv.session = "3"                                               # 這個 session 還沒有 checkpoint
+        base_a, base_b = os.path.join(main_dir, "cA_000.pth"), os.path.join(main_dir, "cB_000.pth")
+        assert resolve_start_checkpoint("cA_", "base") == base_a and resolve_start_checkpoint("cB_", "base") == base_b
+        assert resolve_start_checkpoint("cA_", "session") == base_a and resolve_start_checkpoint("cB_", "session") == base_b
+        assert resolve_start_checkpoint("cA_", "subject") == os.path.join(sub, "ses2", "checkpoints", "cA_001.pth")  # 有 A 的最高 session
+        assert resolve_start_checkpoint("cB_", "subject") == os.path.join(sub, "ses1", "checkpoints", "cB_012.pth")  # B 只有 ses1
+        gv.session = "1"                                               # 同一個 session：A、B 編號不同
+        assert resolve_start_checkpoint("cA_", "session") == os.path.join(sub, "ses1", "checkpoints", "cA_009.pth")
+        assert resolve_start_checkpoint("cB_", "session") == os.path.join(sub, "ses1", "checkpoints", "cB_012.pth")
+        assert resolve_start_checkpoint("cA_", "base") == base_a
+
+        d = os.path.join(base, "numbering")
+        assert get_next_version_path(os.path.join(d, "x.pth"), "cA_") == os.path.join(d, "cA_001.pth")   # 空資料夾從 001 開始
+        touch(d, ["cA_001.pth", "cA_002.pth", "cA_003.pth", "cB_007.pth"])
+        os.remove(os.path.join(d, "cA_002.pth"))
+        assert get_next_version_path(os.path.join(d, "x.pth"), "cA_") == os.path.join(d, "cA_004.pth")   # 最大編號 + 1，不補洞
+        assert get_next_version_path(os.path.join(d, "x.pth"), "cB_") == os.path.join(d, "cB_008.pth")
+    finally:
+        setattr(config, "__REALTIME_BASE_FILE", saved[0])
+        config.EEG_CHECKPOINT_MAIN_BASE_FILE, gv.subject, gv.session = saved[1:]
 
 
 def test_predictor_subset_channels_and_only_live_broadcasts():
@@ -259,7 +636,7 @@ def test_channel_mismatch_raises_and_does_not_overwrite():
     try:
         # 32 通道權重卻標成 22 通道 -> 載入失敗；檔案不能被改寫
         make_ckpt(gv.A_CHECKPOINT, 32)
-        ck = torch.load(gv.A_CHECKPOINT, map_location="cpu"); ck["n_chans"] = 22; torch.save(ck, gv.A_CHECKPOINT)
+        ck = torch.load(gv.A_CHECKPOINT, map_location="cpu", weights_only=False); ck["n_chans"] = 22; torch.save(ck, gv.A_CHECKPOINT)
         before = hashlib.md5(open(gv.A_CHECKPOINT, "rb").read()).hexdigest()
         try:
             EEGPredictor(None, name="A")

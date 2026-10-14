@@ -9,9 +9,10 @@ This project is variant of VRBCI from github.com/stereomp3/VR_BCI
 **啟動步驟: Python 執行 `python/main_start.py`，unity 再執行程式碼**。
 
 ```bash
-python python/main_start.py                    # 預設：A 控制遊戲，B 在背景同步微調
-python python/main_start.py --live_model B     # B 控制遊戲
-python python/main_start.py --live_model auto  # 依表現自動切換 (見「雙模型 A/B 平行微調系統」)
+python python/main_start.py --subject 01 --session 1                       # 預設：A 控制遊戲，B 在背景同步微調
+python python/main_start.py --subject 01 --session 1 --live_model B        # B 控制遊戲
+python python/main_start.py --subject 01 --session 1 --live_model auto --start_model A  # 依表現自動切換 (見「雙模型 A/B 平行微調系統」)
+python python/main_start.py --subject 01 --session 2 --start_from subject  # A、B 各自接續這個受試者最新的 checkpoint (session | base | subject)
 ```
 
 線上系統現在同時有 **A、B 兩個模型**，起始模型需放在 `python/main/EEG/checkpoint_main/`：`cA_000.pth` (預訓練 22 通道) 與 `cB_000.pth` (隨機初始化 32 通道，缺少時自動產生)。
@@ -227,67 +228,97 @@ python python/check_env.py
   * `generate_random_models.py`: 隨機模型初始化與維度修復工具
 * `Utils/`
   * `config.py`: 集中讀取 `config.json`，管理所有網路、通道與演算法常數
-  * `global_value.py`: 跨執行緒動態共用狀態 (目前模型名稱、執行緒 Lock、Replay Buffer、A/B checkpoint 路徑、live 模型、預測紀錄等)
-  * `trial_scoring.py`: 逐 trial 計分 (多數決)、Unity 式 100 筆加權投票、END 行 `MODEL_PREDICTION` 文字
+  * `global_value.py`: 跨執行緒動態共用狀態 (目前模型名稱、執行緒 Lock、A/B checkpoint 路徑、live / broadcast 模型、vote flag、預測紀錄等)
+  * `trial_scoring.py`: Unity 式逐 trial 計分 (CUT / WRONG_CUT + 同時間重算的 100 筆加權投票)、vote flag、`predictions.csv`、END 行 `MODEL_PREDICTION` 文字
   * `TCPServer.py`: 高可靠性 TCP 伺服器，負責與 Unity 雙向傳遞狀態與控制字串
   * `UnityMarkerReader.py`: 解析 Unity 傳送之事件 Marker 與狀態切換
   * `file_pointer_reader.py`: 指標式增量 CSV/Log 讀取器 (避免 Calibration 重複讀取檔案，大幅加速)
   * `preprocess.py`: 帶通濾波、去均值與特徵前處理
-  * `some_functions.py`: 檔案命名與版本號自動遞增工具 (`get_next_version_path(base, prefix)`，A 用 `cA_`、B 用 `cB_`)
+  * `some_functions.py`: 檔案命名與版本號自動遞增工具 (`get_next_version_path(base, prefix)` 取現有最大編號 + 1，A 用 `cA_`、B 用 `cB_`；`resolve_start_checkpoint` 實作 `--start_from`)
 
 
 
 ### 4. 雙模型 A/B 平行微調系統
 
-系統同時維護兩個模型，每個 block 兩個模型**同時**微調，但只有 live 的那個把預測送給 Unity (B 預設不影響遊戲)。
+系統同時維護兩個模型，只有 live 的那個把預測送給 Unity (B 預設不影響遊戲)。**每個 block 兩個模型各自判斷要不要微調**：用 Unity 的真實投票結果計分，只有「本 block 有錯、且本 run 的正確率 < 0.75」的模型才微調，兩個模型每個 block 都會把資料存進自己的 Replay Buffer。
 
 | | A | B |
 |---|---|---|
 | 起始模型 | `cA_000.pth`，預訓練，22 通道 | `cB_000.pth`，隨機初始化，32 通道 |
 | 使用通道 | 從 32 通道 buffer 取 22 通道 (`config.json` 的 "22" 通道組) | 32 通道 |
 | Checkpoint 鏈 | `cA_001, cA_002, …` | `cB_001, cB_002, …` |
-| Replay Buffer / 暫存檔 | `global_value.replay_buffer`、`ftA-*.pth` | 獨立的 buffer、`ftB-*.pth` |
+| Replay Buffer / 暫存檔 | 各自一個 `ReplayBuffer`、`ftA-*.pth` | 各自一個 `ReplayBuffer`、`ftB-*.pth` |
 
-**流程 (每個 block)**
+**Unity 送出的 log (TCP，一行一則)**
 
 ```text
-Unity 每 4 個 trial 且 wrong_hit 有變化、score < 0.75 -> 傳 send_python_tcp_calibration_start
-  1. saveDataAsPtFromPointer()：把新 trial 存成 data_*.pt，並記錄各 trial 的 start / end / label
+Trial 8 START: 1791884622.154 LABEL: 0 MODE: Adaptive
+Trial 8 WRONG_CUT: 1791884626.400            # 腦波投票錯誤的那一刻 (投對時是 Trial N CUT: <ts>)
+Trial 8 END: 1791884627.097 LABEL: 0 MODEL_PREDICTION: A=1 B=0 LIVE=B AT: 1791884626.400   # MODEL_PREDICTION 由 Python 寫入 log
+```
+
+- 每個 trial 最多一行 `CUT` (投對) 或 `WRONG_CUT` (投錯)，都是 Unity `AutoSaber` 投票當下記錄的。舊版 Unity 沒有 `WRONG_CUT`/`MODE`，Python 會退回舊行為 (沒有 CUT 視為錯，投票時間用 END − `prediction_log_offset_s`)。
+- `AT` = 該 trial 的投票時間 (CUT / WRONG_CUT 的時間戳；沒有則 END − 0.70 秒，`eeg_settings.prediction_log_offset_s`)。`A=` / `B=` 是 Unity 投票的複製：該模型 AT 之前最近 100 筆預測，權重由舊到新 1 到 5，`count1 >= total/2` 則為 1；預測不足 2 筆為 `NA`。`LIVE=` 是投票當下實際送預測給 Unity 的模型。
+- `WRONG_CUT` 要重新編譯 `unity_noVR` 才會出現 (`TimeLogger.cs` 的 `LogType.WrongCut`、`AutoSaber.cs` 兩個 `wrong_hit += 1` 處)。`unity/` (VR 版) 沒有改。
+
+**計分 (Unity 式，`trial_scoring.score_block`)**
+- 投票時間 = CUT / WRONG_CUT 的時間戳 (沒有則 END − 0.70 秒)。
+- 當時送預測的模型：CUT = 對，WRONG_CUT 或沒有 CUT = 錯 (Unity 的真實結果)。
+- 另一個模型：在同一個時間點重算 Unity 的最後 100 筆加權投票，與 label 比對。
+- 整個 trial 的多數決不再線上計算；所有預測存在 `run{N}/predictions.csv` (model, time, pred, prob1)，可事後重算。
+
+**觸發與微調 gate (每 `trial_train_interval` = 4 個 trial)**
+
+```text
+Python 在第 4、8、12… 個 trial (編號 3、7、11…) 的 END 行寫入 log 之後，舉起與 Unity 的 calibration_start 相同的旗標
+  條件：該 run 的 START 行有 MODE 且 (MODE=Adaptive 或目前是 Calibration 歌曲)；此時忽略 Unity 自己送的 calibration_start / "Don't update model"
+  舊版 Unity (START 沒有 MODE)：照舊，跟著 Unity 的 calibration_start
+main loop 每 1 秒檢查一次旗標：
+  1. saveDataAsPtFromPointer()：把新 trial 存成 data_*.pt (多存 trial_ids)
   2. ft_pipeline.run_calibration()
-       a. 用這個 block 的 live 預測替 A、B 計分 (微調之前)            -> trial_scoring.score_block
-       b. 決定 live 模型 (固定 A / B，或 auto 切換)                    -> EEG_Train._decide_live
-       c. A、B 各一條執行緒同時微調，各自從自己最新的 checkpoint 開始   -> _ModelSlot.finetune
-       d. 寫入 run{N}/ab_blocks.csv，廣播 "calibration done"
-  3. game.reload_predictors()：兩個 predictor 載入新 checkpoint，依 live_model 設定誰送預測
+       a. 計分 (微調之前)                                                -> trial_scoring.score_block
+       b. 決定 live 模型 (固定 A / B，或 auto 的連續 block 規則)          -> EEG_Train._decide_live
+       c. 每個模型的 gate：本 block 至少錯 1 個 trial 且本 run 累計正確率 < finetune_acc_threshold (0.75)
+       d. A、B 各一條執行緒：block 的 window 一定先加入自己的 ReplayBuffer；gate 打開才微調並存成新的 cX_NNN
+       e. 寫入 run{N}/ab_blocks.csv，廣播 "calibration done"
+  3. game.swap_in_new_models()：等 vote flag 關閉 (Unity 不在快要投票的時間窗) 後才 reload_predictors
 平常：A、B 兩個 predictor 執行緒同時讀同一份 EEG buffer，各自記錄預測 (時間、預測、機率)；只有 live 的送給 Unity
 ```
 
+- 每個 run 的累計正確數 (每個模型一份) 在 `global_value.runCount` 改變時重設；`finetune_acc_threshold` 在 `online_adaptation` 設定。
+- **失敗權重 (每個模型各自)**：失敗的 trial 在訓練與驗證 loss 裡權重 ×2。`success_cut_count` (`game_settings`，新 log 為 1，舊資料為 5)：有 WRONG_CUT 或 CUT 數不足就是失敗。當時送預測的模型沿用 Unity 的結果，另一個模型的失敗 = 它重算的投票是錯的。`data_process_np.py`、`else/preprocessing/create_MInp.py` 規則相同。
+
+**Replay Buffer 與訓練分開**
+- `MI_train.ReplayBuffer`，每個模型一個 (`_ModelSlot.buffer`)：`add(dataset)` (FIFO)、`train_set()`、`val_set()`、`sizes()`。`OnlineCalibrationTrainer.train(train_set, val_set)` 只負責訓練 (4 epoch、batch 8、Adam 2 × lr、加權 CE、驗證 loss 最低的 epoch 存成 `{tag}-best.pth`)。
+- 已移除 `global_value.replay_buffer`，離線模擬腳本 `else/pretraining/phase2_calibration_sim.py` 已刪除 (git 歷史可找回)。
+- 建立於 Python 啟動時、跨 run 保留在記憶體、**不寫入磁碟**，重開 Python 後為空。每個 buffer 只被自己的微調執行緒使用，不需要 lock。
+
+**模型換入時機 (vote flag)**
+- vote flag 從 START + (投票 offset − `swap_guard_s`) 開啟，CUT / WRONG_CUT 到達 (或 END，保險) 時關閉；新權重只在 flag 關閉時載入，等待有 3 秒上限。
+- 投票 offset：run 的第一個 trial 用 `vote_offset_s` (4.25)，之後用該 run 實測的 START 到投票秒數 (換歌曲也會自動適應)。
+- 實際送預測的模型 (`global_value.broadcast_model`) 只在 `reload_predictors` 套用 live 旗標時改變，每個 trial 投票當下的值記在 `global_value.trial_live`，計分以它為準。
+- `ab_blocks.csv`：原有欄位位置不變，新增 `ft_A, ft_B` (該 block 是否微調)、`ft_seconds` (本 block 微調所花時間)、`swap_time` (新權重載入時間)。
+
+**Checkpoint 位置與起點 (`--start_from`)**
+- `python/main/EEG/checkpoint_main/` 保留起始模型 (`cA_000`、`cB_000`、`model.pth`)，Unity 大廳仍列出這裡的模型。
+- 微調後的 `cA_NNN` / `cB_NNN` 存到 `real_time_data/sub{S}/ses{N}/checkpoints/`，第一個檔案是 `001`；編號一律取「現有最大編號 + 1」，最大的永遠是最新的 (刪掉中間的檔案也不會被補回)。
+- `--start_from session|base|subject` (預設 `session`)：`session` = 這個 session 最新的，沒有就用 base；`base` = 永遠從 `cA_000` / `cB_000` 開始；`subject` = 這個受試者編號最大、有 checkpoint 的 session 的最新一個。A、B 分開決定 (例如 `cA_009` 與 `cB_012`)，與 `--live_model`、`--start_model` 無關。
+
 **live 模型選擇 (`--live_model`)**
 - `A` / `B`：固定。
-- `auto`：從 A 開始。每個 block 以「該 block 每個 trial 的多數決 (START 到 END 之間該模型的所有預測，平手取平均機率較高者)」算 trial accuracy；**另一個模型連續 `switch_streak` 個 block 的 trial accuracy 嚴格較高**才切換，平手或較低則重新計數。
-- `switch_streak` 在 `python/config.json` 的 `online_adaptation` 設定 (預設 2，最小 1)。
-- 4 個 trial 的 accuracy 只有 0 / 25 / 50 / 75 / 100%，平手很常見，所以切換會比較少發生。
+- `auto`：最初由 `--start_model` (預設 A) 控制。每個 block 以上面的 Unity 式計分算 trial accuracy；**另一個模型連續 `switch_streak` 個 block 的 trial accuracy 嚴格較高**才切換，平手或較低則重新計數。
+- `switch_streak` 在 `python/config.json` 的 `online_adaptation` 設定 (預設 2，最小 1)。4 個 trial 的 accuracy 只有 0 / 25 / 50 / 75 / 100%，兩個接近隨機的模型仍有約 13% 的 block 配對會造成切換。
 
-**Log 新增 `MODEL_PREDICTION`**：每個 `Trial N END` 行後面附加
-
-```text
-Trial 2 END: 1772414600.150 LABEL: 0 MODEL_PREDICTION: A=0 B=1 LIVE=A AT: 1772414599.680
-```
-
-- `AT` = END − 0.47 秒 (約等於第 5 個、腦波控制的 CUT；可在 `eeg_settings.prediction_log_offset_s` 調整)。
-- 數值是 Unity `AutoSaber` 投票的複製：該模型 AT 之前最近 100 筆預測，權重由舊到新 1 到 5，`count1 >= total/2` 則為 1；預測不足 2 筆為 `NA`。
-- 只有 END 行會改變，CUT / START 行不變；現有的 log 解析 (`re.match`) 會忽略多出來的文字。
-
-**容量 (可保存的 calibration 資料)**
-- Replay Buffer 每個類別最多 `replay_buffer_limit` = **384 個 window** (`config.json` 的 `eeg_settings`；程式內建預設為 320)，A、B 各自一份；超過時丟掉最舊的 (被擠出的 window 會進驗證 buffer；驗證 buffer 也會收納新進的 window，上限為訓練 buffer 的 40% = 153 個 window / 類別)。
-- 一個 trial 約 11 到 16 個 window (500 點、stride 100，視 trial 長度)，所以訓練 buffer 約可保存 **每類 24 到 35 個 trial、共約 48 到 70 個 trial**。384 = 24 trial × 16 window，剛好容納 Unity 一個 run 的 48 個 trial (每類 24 個)。
-- 單一 block 的 trial 數沒有上限 (沒有觸發時 trial 會累積到下一次觸發一起訓練)；跨 run 的 buffer 會保留，直到程式重開。
-- 預測紀錄每個模型保留最近 60000 筆 (約 11 分鐘)，更早的 trial 在計分時會因為沒有預測而被略過。
+**Replay Buffer 容量 (可保存的 calibration 資料)**
+- 每個類別最多 `replay_buffer_limit` = **384 個 window** (`config.json` 的 `eeg_settings`；程式內建預設為 320)；超過時丟掉最舊的 (被擠出的 window 會進驗證部分；驗證部分也會收納新進的 window，上限為 40% = 153 個 window / 類別)。
+- 流程：`data_*.pt` 存每個 trial 的前 2000 點 (4 秒)、label、failure、trial_ids → 每個模型取自己的通道 → 每個 trial 切成 16 個 window (500 點、stride 100)，去通道均值並帶通 → 4 個 trial 的 block 有 64 個 window。384 = 24 trial × 16 window，約容納一個 run (48 trial，每類 24 個)。
+- 記憶體：滿的時候 A 約 47 MB、B 約 69 MB。預測紀錄每個模型保留最近 60000 筆 (約 11 分鐘)。
 
 **測試與注意事項**
 - 測試：`python python/tests/test_parallel_finetune.py` (不需要 Unity 與腦波帽)。
 - 同一個 trigger 沒有新資料時 (例如 log 行數不足) 不會重複訓練舊資料，但仍會廣播 `calibration done`。
 - 某一條微調執行緒失敗時另一個模型照常完成，失敗的模型維持舊 checkpoint，並記錄在 `ab_blocks.csv` 的 `failed` 欄位。
+- 已知但未處理的問題：auto 切換在 4-trial block 上很吵；訓練只用每個 trial 前 4 秒；重開 Python 後 buffer 為空；驗證資料大多是訓練資料；微調時間 (最長約 8 到 9 秒) 只量測不縮短；main loop 每秒輪詢一次；TCP 訊息沒有 framing；Static run 不計分。
 - GPU：RTX 50 系列 (Blackwell) 需要 PyTorch 2.7 以上 (CUDA 12.8)；上面固定的 `torch==2.3.0+cu121` 不支援。升級後 `torch.load` 預設 `weights_only=True`，載入含 numpy 的 `.pt` 需加上 `weights_only=False`。
 
 

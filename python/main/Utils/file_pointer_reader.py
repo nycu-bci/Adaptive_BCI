@@ -75,7 +75,7 @@ def readLogFromPointer(path, linePointer=0):
     """
     trials = {}
     patTrial = re.compile(
-        r'Trial\s+(\d+)\s+(START|CUT|END):\s*([\d\.]+)(?:\s+LABEL:\s*(\d+))?',
+        r'Trial\s+(\d+)\s+(START|CUT|WRONG_CUT|END):\s*([\d\.]+)(?:\s+LABEL:\s*(\d+))?',
         re.IGNORECASE
     )
     patEyes = re.compile(

@@ -1,0 +1,31 @@
+# Changelog
+
+Dated change log for the A/B online system. Newest first.
+
+## 2026-10-14: Unity-based scoring, per-model finetune gate, WRONG_CUT, per-subject checkpoints
+
+Plan: `docs/plan_ab_online_scoring_gating.md`. Branch `ab-online-scoring-gating`. Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` gives 24/24 passed. Unity changes are not compiled or run.
+
+- **WRONG_CUT log line (Unity, `unity_noVR` only)**: `Assets/Script/FileProcess/TimeLogger.cs` (`LogType.WrongCut`, writes `Trial N WRONG_CUT: <ts>`), `Assets/Script/BeatSaber/Effect/AutoSaber.cs` (log call before both `wrong_hit += 1; break;`).
+- **Log parsing accepts WRONG_CUT**: `python/main/Utils/UnityMarkerReader.py`, `python/main/Utils/file_pointer_reader.py`, `python/main/EEG/data_process_np.py`, `python/else/preprocessing/create_MInp.py`. Without this the line was dropped from the run log.
+- **Unity-based scoring**: `python/main/Utils/trial_scoring.py` `score_block` now returns `(scores, per_trial)`. Vote time is the CUT / WRONG_CUT timestamp (fallback END minus 0.70 s); the broadcasting model gets Unity's result, the other model gets the replica vote at that time. `AT` on END lines is the vote time. `prediction_log_offset_s` 0.47 to 0.70 (`python/main/Utils/config.py`, `python/config.json`). Whole-trial vote no longer used online (`window_vote` kept).
+- **Broadcasting model tracking**: `python/main/Utils/global_value.py` (`broadcast_model`, `trial_live`, `reset_run_state`), set in `Game.reload_predictors` (`python/main/game_state.py`).
+- **Python-side trigger**: `UnityMarkerReader.should_train_after`; every `trial_train_interval`-th END when `MODE` is known and (Adaptive or Calibration song); Unity's own calibration_start is ignored then; legacy behaviour when no `MODE`.
+- **Per-model finetune gate**: `python/main/EEG/EEG_Train.py` `_gates` (at least one wrong trial in the block and run accuracy below `finetune_acc_threshold` 0.75; counters reset when `runCount` changes). Both models always add the block to their own buffer.
+- **ReplayBuffer split from training**: `python/main/EEG/MI_train.py` new `ReplayBuffer`; `OnlineCalibrationTrainer.train(train_set, val_set)` trains only. Removed `global_value.replay_buffer` / `replay_buffer_val`; deleted `python/else/pretraining/phase2_calibration_sim.py`.
+- **Failure weighting**: `success_cut_count` (new key, 1) and WRONG_CUT in `data_process_np.py` / `create_MInp.py`; `trial_ids` stored in `data_*.pt` (`python/main/game_state.py`, `EEGDataLoader.get_trial_ids_np`) and kept aligned through `arrange_by_label`; the non-broadcasting model's failure flag is "its replica vote was wrong" (`EEG_Train._failures_per_model`).
+- **Vote flag and swap**: `trial_scoring` (`on_trial_start`, `on_trial_vote`, `on_trial_end`, `vote_flag_on`, `wait_vote_flag_off`), new keys `vote_offset_s` (4.25), `swap_guard_s` (1.5); `Game.swap_in_new_models` waits for the flag (3 s timeout) before `reload_predictors`.
+- **ab_blocks.csv**: columns `ft_A, ft_B, ft_seconds, swap_time` appended (existing positions unchanged); `EEGFineTunePipeline.record_swap` fills `swap_time`.
+- **predictions.csv**: `trial_scoring.dump_predictions`, written when a run ends (`go_to_lobby`).
+- **Checkpoints**: finetuned `cA_NNN` / `cB_NNN` go to `real_time_data/sub{S}/ses{N}/checkpoints/` (`config.getSessionCheckpointDir`); `get_next_version_path` is highest + 1, first file 001 (`python/main/Utils/some_functions.py`). New `--start_from session|base|subject` in `setup_args()` (`python/main_start.py`) through `resolve_start_checkpoint`.
+- **Docs and tests**: README section 4 rewritten; `python/tests/test_parallel_finetune.py` now 24 tests (was 10), covering scoring, gate matrix, streak, vote flag, swap wait, `--start_from`, numbering, `predictions.csv`, legacy path, failure rule, `trial_ids`, per-model weights.
+- **Replay check** on `real_time_data/sub01/ses1/run1` and `run2` logs: CUT counts 23 / 16 equal the live results from `score_block`.
+
+## 2026-10-14 (first commit of this branch): earlier changes in this work
+
+- **`torch.load(..., weights_only=False)`** in the 6 calls in `python/main` that read `.pt` / checkpoint files with numpy arrays (needed with PyTorch 2.6 and later).
+- **`MODE` on START lines**: Unity writes `MODE: Adaptive|Static` on `Trial N START` (`unity_noVR/Assets/Script/FileProcess/TimeLogger.cs`); Python keeps it in `global_value.run_mode` and writes a `mode` column in `run{N}/ab_blocks.csv`.
+- **`--subject` / `--session`**: run folders are `real_time_data/sub{S}/ses{N}/run{k}`; run numbering continues in the same session after a Python restart.
+- **`--start_model`**: which model controls the game first when `--live_model auto`.
+- **`setup_args()`** in `python/main_start.py` holds all command line arguments.
+- **README replay buffer numbers**: 384 windows per class, validation cap 153 per class (40%).

@@ -51,8 +51,24 @@ last_block_trials = None  # saveDataAsPtFromPointer 成功存檔時放入該 blo
 prediction_logs = {"A": deque(maxlen=60000), "B": deque(maxlen=60000)}  # (time.time(), pred, prob_class1)
 prediction_log_lock = threading.Lock()
 
-# ---- Calibration Replay Buffer（跨多次 calibration 持久保存） ----
-# key 為類別 index (0, 1)，value 為 (x_tensor, y_tensor, weight) 的 list
-# 在 OnlineCalibrationTrainer.online_train 中使用，buffer_limit 由 config.REPLAY_BUFFER_LIMIT 控制
-replay_buffer = {0: [], 1: []}
-replay_buffer_val = {0: [], 1: []}
+# ---- Unity 式計分與模型切換時機 (UnityMarkerReader / trial_scoring / game_state) ----
+broadcast_model = ""  # 實際把預測送給 Unity 的模型 (predictor.live 為 True 的那個)；只在 game.reload_predictors 套用 live 旗標時改變
+trial_live = {}  # {trial idx: 該 trial 投票當下的 broadcast_model}，每個 run 重設
+trial_start_ts = {}  # {trial idx: START 時間}，用來量 START -> 投票的秒數
+measured_vote_offset = None  # 本 run 實測的 START -> 投票秒數；None 時用 config.VOTE_OFFSET_S
+vote_on_at = None  # 投票旗標：Unity 時間 >= 這個值就代表「Unity 快要投票了」；CUT / WRONG_CUT / END 到達後設回 None
+last_swap_time = None  # 最近一次載入新權重 (reload_predictors) 的時間
+run_start_time = 0.0  # 本 run 開始的 time.time()，predictions.csv 只存這之後的預測
+
+
+def reset_run_state():
+    """進入新 run (Lobby) 時重設與單一 run 相關的狀態"""
+    global run_mode, trial_live, trial_start_ts, measured_vote_offset, vote_on_at, run_start_time, unity_marker_string_calibration
+    import time
+    run_mode = ""
+    trial_live = {}
+    trial_start_ts = {}
+    measured_vote_offset = None
+    vote_on_at = None
+    unity_marker_string_calibration = ""
+    run_start_time = time.time()

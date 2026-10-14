@@ -36,7 +36,7 @@ import main.Utils.config as config
 import main.Utils.preprocess as preprocess
 import main.Utils.global_value as global_value
 from main.EEG.data_process_np import EEGDataLoader
-from main.EEG.MI_train import BraindecodeTrainer, OnlineCalibrationTrainer
+from main.EEG.MI_train import BraindecodeTrainer, OnlineCalibrationTrainer, ReplayBuffer
 from main.Utils.some_functions import rename_file_with_time, get_next_version_path
 from main.Utils.trial_scoring import score_block
 
@@ -243,11 +243,12 @@ def run_braindecode_training(model_class, dataset, dataset_valid, epochs=100, ba
 class _ModelSlot:
     """雙模型中的一個 (A 或 B)：各自的 checkpoint 鏈、trainer、replay buffer、暫存 checkpoint tag"""
 
-    def __init__(self, name, prefix, buffer, buffer_val, seed):
+    def __init__(self, name, prefix, seed):
         self.name, self.prefix, self.seed = name, prefix, seed
-        self.buffer, self.buffer_val = buffer, buffer_val
+        self.buffer = ReplayBuffer()
         self.trainer = None
         self.save_path = None
+        self.ft_seconds = 0.0
         self.n_chans = config.N_CHANNELS
         self.positions = list(range(config.N_CHANNELS))
 
@@ -263,16 +264,22 @@ class _ModelSlot:
             model_class=config.USE_MODEL,
             model_kwargs=dict(config.LOAD_MODEL_PARAM, channels=self.n_chans),
             batch_size=batch_size, num_epochs=epochs, lr=lr, ft=True,
-            tag=f"ft{self.name}", buffer=self.buffer, buffer_val=self.buffer_val, seed=self.seed
+            tag=f"ft{self.name}", seed=self.seed
         )
 
-    def finetune(self, train_data):
-        self.save_path = get_next_version_path(self.base_path, self.prefix)  # 每個 block 重新取，避免覆蓋上一個
-        self.trainer.load_checkpoint(self.base_path)
-
+    def finetune(self, train_data, train, failures=None):
+        """這個 block 的 window 一定加入自己的 replay buffer；train 為 True 才訓練並存成新的 checkpoint"""
         x = train_data['x_data'][:, self.positions, :]  # (trial, channel, sample) 取這個模型的通道子集
-        dataset = prepare_calibration_dataset([x], [train_data['y_data']], [train_data['failures']])
-        loss = self.trainer.online_train(dataset)
+        failures = train_data['failures'] if failures is None else failures
+        self.buffer.add(prepare_calibration_dataset([x], [train_data['y_data']], [failures]))
+        self.ft_seconds = 0.0
+        if not train:
+            return False
+
+        start = time.perf_counter()
+        self.save_path = get_next_version_path(os.path.join(config.getSessionCheckpointDir(), "x.pth"), self.prefix)  # 最大編號 + 1
+        self.trainer.load_checkpoint(self.base_path)
+        loss = self.trainer.train(self.buffer.train_set(), self.buffer.val_set())
         print(f"{config.TAGS.INFO.value} [{self.name}] 線上微調完成，最新 Loss: {loss:.4f}")
 
         tag = self.trainer.tag
@@ -281,11 +288,16 @@ class _ModelSlot:
         checkpoint['n_chans'] = self.n_chans  # predictor 靠這個決定用哪些通道
         torch.save(checkpoint, self.save_path)
         setattr(global_value, f"{self.name}_CHECKPOINT", self.save_path)
+        self.ft_seconds = time.perf_counter() - start
         print(f"{config.TAGS.INFO.value} [{self.name}] 校正微調完成，更新模型至: {self.save_path}")
+        return True
 
 
 class EEGFineTunePipeline:
-    """線上 Calibration 快速微調 Pipeline（Replay Buffer 增量學習）：A、B 兩個模型平行微調，只有 live 的送給 Unity"""
+    """線上 Calibration 快速微調 Pipeline（Replay Buffer 增量學習）：A、B 兩個模型平行、各自判斷要不要微調，只有 live 的送給 Unity"""
+
+    HEADER = ["block", "n_trials", "correct_A", "correct_B", "streak", "live", "ckpt_A", "ckpt_B", "failed", "mode",
+              "ft_A", "ft_B", "ft_seconds", "swap_time"]
 
     def __init__(self, tcp_server=None):
         self.batch_size = config.adaption_batch_size
@@ -298,11 +310,14 @@ class EEGFineTunePipeline:
         self.ft = True
         self.tcp_server = tcp_server
         self.slots = {
-            "A": _ModelSlot("A", "cA_", global_value.replay_buffer, global_value.replay_buffer_val, 42),
-            "B": _ModelSlot("B", "cB_", {0: [], 1: []}, {0: [], 1: []}, 43),
+            "A": _ModelSlot("A", "cA_", 42),
+            "B": _ModelSlot("B", "cB_", 43),
         }
         self.streak = 0
         self.block = 0
+        self.run_counts = {"A": [0, 0], "B": [0, 0]}  # 本 run 的 [Unity 式正確 trial 數, 計分 trial 數]，global_value.runCount 改變時重設
+        self.counter_run = None
+        self.last_row = None  # 最近一個 block 寫進 ab_blocks.csv 的位置，載入新權重後補上 swap_time
 
     def init_pipeline(self):
         """初始化兩個模型的在線微調器"""
@@ -334,14 +349,18 @@ class EEGFineTunePipeline:
         print(f"{config.TAGS.INFO.value} 載入最新校正資料: {latest_data_path}")
         train_data = torch.load(latest_data_path, map_location="cpu", weights_only=False)
 
-        scores = score_block(trials)  # 微調前，用這個 block 的 live 預測替兩個模型計分
+        scores, per_trial = score_block(trials)  # 微調前計分：live 模型用 Unity 的結果，另一個模型用同一時間的 Unity 式投票
         self._decide_live(scores)
+        gates = self._gates(scores)
+        failures = self._failures_per_model(train_data, per_trial)
 
         failed = []
+        trained = {}
+        start = time.perf_counter()
 
         def work(slot):
             try:
-                slot.finetune(train_data)
+                trained[slot.name] = slot.finetune(train_data, gates[slot.name], failures[slot.name])
             except Exception:
                 failed.append(slot.name)
                 traceback.print_exc()
@@ -351,9 +370,40 @@ class EEGFineTunePipeline:
             t.start()
         for t in threads:
             t.join()
+        ft_seconds = time.perf_counter() - start
 
         global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
-        self._log_block(scores, failed)
+        self._log_block(scores, failed, trained, ft_seconds)
+
+    def _gates(self, scores):
+        """每個模型自己決定要不要微調：本 block 至少錯一個 trial，且本 run 累計的 Unity 式正確率 < finetune_acc_threshold"""
+        if self.counter_run != global_value.runCount:
+            self.counter_run = global_value.runCount
+            self.run_counts = {"A": [0, 0], "B": [0, 0]}
+        gates = {}
+        for name, (correct, scored) in scores.items():
+            self.run_counts[name][0] += correct
+            self.run_counts[name][1] += scored
+            run_correct, run_scored = self.run_counts[name]
+            gates[name] = (scored - correct) >= 1 and run_scored > 0 and run_correct / run_scored < config.FINETUNE_ACC_THRESHOLD
+        return gates
+
+    @staticmethod
+    def _failures_per_model(train_data, per_trial):
+        """live 的模型沿用資料裡的 failure (Unity 的結果)；另一個模型的 failure = 它的 Unity 式投票是錯的"""
+        ids = train_data.get('trial_ids')
+        stored = np.asarray(train_data['failures'])
+        out = {"A": stored, "B": stored}
+        if ids is None or not per_trial:
+            return out
+        for name in ("A", "B"):
+            arr = stored.copy()
+            for row, idx in enumerate(np.asarray(ids)):
+                info = per_trial.get(int(idx))
+                if info is not None and info['live'] != name:
+                    arr[row] = (info[name] is False)
+            out[name] = arr
+        return out
 
     def _decide_live(self, scores):
         if global_value.LIVE_MODE in ("A", "B"):
@@ -371,18 +421,39 @@ class EEGFineTunePipeline:
             self.streak = 0
             print(f"{config.TAGS.INFO.value} auto：切換 live 模型 {cur} -> {other}")
 
-    def _log_block(self, scores, failed):
+    def _log_block(self, scores, failed, trained, ft_seconds):
         self.block += 1
         path = os.path.join(config.getRunDataDir(), "ab_blocks.csv")
         new_file = not os.path.exists(path)
+        row = [self.block, max(scores["A"][1], scores["B"][1]), scores["A"][0], scores["B"][0],
+               self.streak, global_value.live_model, global_value.A_CHECKPOINT, global_value.B_CHECKPOINT,
+               "".join(failed), global_value.run_mode,
+               int(bool(trained.get("A"))), int(bool(trained.get("B"))), f"{ft_seconds:.2f}", ""]
         with open(path, "a", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             if new_file:
-                w.writerow(["block", "n_trials", "correct_A", "correct_B", "streak", "live", "ckpt_A", "ckpt_B", "failed", "mode"])
-            w.writerow([self.block, max(scores["A"][1], scores["B"][1]), scores["A"][0], scores["B"][0],
-                        self.streak, global_value.live_model, global_value.A_CHECKPOINT, global_value.B_CHECKPOINT,
-                        "".join(failed), global_value.run_mode])
-        print(f"{config.TAGS.INFO.value} block {self.block}: trial 正確數 A={scores['A']} B={scores['B']} live={global_value.live_model}")
+                w.writerow(self.HEADER)
+            w.writerow(row)
+        self.last_row = (path, self.block)
+        print(f"{config.TAGS.INFO.value} block {self.block}: trial 正確數 A={scores['A']} B={scores['B']} live={global_value.live_model} "
+              f"ft A={row[10]} B={row[11]} ({ft_seconds:.1f}s)")
+
+    def record_swap(self, swap_time):
+        """新權重載入後，把載入時間補進最近一個 block 的資料列 (swap_time 欄)"""
+        if not self.last_row:
+            return
+        path, block = self.last_row
+        self.last_row = None
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as f:
+                rows = list(csv.reader(f))
+            for row in rows[1:]:
+                if row and row[0] == str(block):
+                    row[len(self.HEADER) - 1] = f"{swap_time:.3f}"
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                csv.writer(f).writerows(rows)
+        except Exception as e:
+            print(f"{config.TAGS.WARNING.value} swap_time 寫入失敗: {e}")
 
 
 class EEGTrainingPipeline:
