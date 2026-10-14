@@ -9,7 +9,9 @@ unity_marker_string_stage = config.GameSTATE.LOBBY.value  # unity 傳送 marker 
 unity_marker_string_log = ""  # unity 傳送 marker 到這個變數，儲存 Start End CUT 的時間點，在 Utils UnityMarkerReader 改，game state 使用
 unity_marker_string_change_model = "20251101_13c_shollownet_g_train-epoch10"  # 一樣在 Utils UnityMarkerReader，預設為標準模型
 unity_marker_string_calibration = ""  # 用在 Calibration State，偵測 unity 是否傳送 calibration 字串，收到開始 online training，並存 pt
-runCount = 0  # 追蹤目前 run 的編號，每次進入 Lobby 時 +1，用於 real_time_data/run{N}/ 資料夾
+subject = ""  # main_start.py --subject，例如 "01"；有值時 run 資料夾放在 real_time_data/sub{subject}/ses{session}/
+session = ""  # main_start.py --session，例如 "1"
+runCount = 0  #追蹤目前 run 的編號，每次進入 Lobby 時 +1，用於 real_time_data/run{N}/ 資料夾
 # ----------------------------
 # Global buffer & concurrency
 # ----------------------------
@@ -43,7 +45,8 @@ from collections import deque
 A_CHECKPOINT = NOW_TRAINED_CHECKPOINT  # A：預訓練模型（例如 22 通道）
 B_CHECKPOINT = os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "cB_000.pth")  # B：隨機初始化，不存在時自動產生
 LIVE_MODE = "A"  # --live_model：A / B / auto
-live_model = "A"  # 目前實際 live 的模型（auto 時會依表現切換）
+run_mode = ""  # Unity START 行的 MODE: Adaptive / Static，由 UnityMarkerReader 更新，寫入 ab_blocks.csv
+live_model = "A"  #目前實際 live 的模型（auto 時會依表現切換）
 last_block_trials = None  # saveDataAsPtFromPointer 成功存檔時放入該 block 的 trial 時間與標籤；run_calibration 用完即清空
 prediction_logs = {"A": deque(maxlen=60000), "B": deque(maxlen=60000)}  # (time.time(), pred, prob_class1)
 prediction_log_lock = threading.Lock()

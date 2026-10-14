@@ -120,11 +120,13 @@ def test_end_line_written_only_on_end():
         for k in range(200):
             gv.prediction_logs["A"].append((now - 3 + 0.01 * k, 1, 0.9))
             gv.prediction_logs["B"].append((now - 3 + 0.01 * k, 0, 0.1))
-    for msg in (f"Trial 0 START: {now - 3:.3f} LABEL: 1", f"Trial 0 CUT: {now - 1:.3f}",
+    gv.run_mode = ""
+    for msg in (f"Trial 0 START: {now - 3:.3f} LABEL: 1 MODE: Adaptive", f"Trial 0 CUT: {now - 1:.3f}",
                 f"Trial 0 END: {now:.3f} LABEL: 1", "Close eyes: 123.456"):
         reader.process_message(msg, None)
     lines = reader.csv_file.getvalue().splitlines()
-    assert lines[0].endswith("LABEL: 1") and "MODEL_PREDICTION" not in lines[0]
+    assert lines[0].endswith("LABEL: 1 MODE: Adaptive") and "MODEL_PREDICTION" not in lines[0]
+    assert gv.run_mode == "Adaptive"
     assert lines[1] == f"Trial 0 CUT: {now - 1:.3f}"
     assert lines[2].startswith(f"Trial 0 END: {now:.3f} LABEL: 1 MODEL_PREDICTION: A=1 B=0 LIVE=A AT: ")
     assert lines[3] == "Close eyes: 123.456"
@@ -133,6 +135,22 @@ def test_end_line_written_only_on_end():
     open(path, "w").write("\n".join(lines) + "\n")
     trials, _, n = readLogFromPointer(path, 0)
     assert n == 4 and trials[0]["label"] == 1 and "start" in trials[0] and "end" in trials[0] and len(trials[0]["cut"]) == 1
+
+
+def test_run_dir_uses_subject_and_session():
+    base = tempfile.mkdtemp()
+    saved = (getattr(config, "__REALTIME_BASE_FILE"), gv.subject, gv.session, gv.runCount)
+    try:
+        setattr(config, "__REALTIME_BASE_FILE", base)
+        gv.runCount = 2
+        gv.subject = gv.session = ""
+        assert config.getRunDataDir() == os.path.join(base, "run2")
+        gv.subject, gv.session = "01", "3"
+        assert config.getRunDataDir() == os.path.join(base, "sub01", "ses3", "run2")
+        assert os.path.isdir(os.path.join(base, "sub01", "ses3", "run2"))
+    finally:
+        setattr(config, "__REALTIME_BASE_FILE", saved[0])
+        gv.subject, gv.session, gv.runCount = saved[1:]
 
 
 def test_switch_rule_strict_two_in_a_row():
@@ -189,6 +207,7 @@ def test_parallel_finetune_two_chains_and_stale_guard():
         # A 的預測全對、B 全錯 -> 計分正確
         rows = open(os.path.join(env.dir, "ab_blocks.csv")).read().splitlines()
         assert len(rows) == 3 and rows[1].split(",")[2:4] == ["4", "0"]
+        assert rows[0].endswith(",mode") and rows[1].endswith(f",{gv.run_mode}")
 
         # 舊資料保護：沒有新 block 時不訓練、不新增檔案，仍會廣播 calibration done
         sent = []

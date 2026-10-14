@@ -25,7 +25,7 @@
     "is_simulated_eeg": false,
     "is_simulated_unity": false,
     "save_csv": true,
-    "replay_buffer_limit": 320
+    "replay_buffer_limit": 384
   },
   "model_settings": {
     "default_model": "SCCNet",

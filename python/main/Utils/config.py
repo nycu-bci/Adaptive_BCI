@@ -133,6 +133,18 @@ SENT_UNITY_CALIBRATION_DONE_STR = "SENT_UNITY_CALIBRATION_DONE_STR"
 CALIBRATION_FINISH_STR = "calibration done"
 
 
+def getSessionDir():
+    """有指定受試者與 session 時回傳 real_time_data/sub{S}/ses{N}，否則回傳 real_time_data"""
+    try:
+        import main.Utils.global_value as global_value
+        subject, session = global_value.subject, global_value.session
+    except Exception:
+        subject = session = ""
+    if subject and session:
+        return os.path.join(__REALTIME_BASE_FILE, f"sub{subject}", f"ses{session}")
+    return __REALTIME_BASE_FILE
+
+
 def getRunDataDir():
     """依據當前 global_value.runCount 回傳對應 run 資料夾路徑"""
     try:
@@ -140,7 +152,7 @@ def getRunDataDir():
         run_count = global_value.runCount
     except Exception:
         run_count = 0
-    runDir = os.path.join(__REALTIME_BASE_FILE, f"run{run_count}")
+    runDir = os.path.join(getSessionDir(), f"run{run_count}")
     os.makedirs(runDir, exist_ok=True)
     return runDir
 

@@ -279,8 +279,8 @@ Trial 2 END: 1772414600.150 LABEL: 0 MODEL_PREDICTION: A=0 B=1 LIVE=A AT: 177241
 - 只有 END 行會改變，CUT / START 行不變；現有的 log 解析 (`re.match`) 會忽略多出來的文字。
 
 **容量 (可保存的 calibration 資料)**
-- Replay Buffer 每個類別最多 `replay_buffer_limit` = **320 個 window** (`config.json` 的 `eeg_settings`)，A、B 各自一份；超過時丟掉最舊的 (被擠出的 window 會進驗證 buffer；驗證 buffer 也會收納新進的 window，上限為訓練 buffer 的 40% = 128 個 window / 類別)。
-- 一個 trial 約 11 到 16 個 window (500 點、stride 100，視 trial 長度)，所以訓練 buffer 約可保存 **每類 20 到 30 個 trial、共約 40 到 60 個 trial**。
+- Replay Buffer 每個類別最多 `replay_buffer_limit` = **384 個 window** (`config.json` 的 `eeg_settings`；程式內建預設為 320)，A、B 各自一份；超過時丟掉最舊的 (被擠出的 window 會進驗證 buffer；驗證 buffer 也會收納新進的 window，上限為訓練 buffer 的 40% = 153 個 window / 類別)。
+- 一個 trial 約 11 到 16 個 window (500 點、stride 100，視 trial 長度)，所以訓練 buffer 約可保存 **每類 24 到 35 個 trial、共約 48 到 70 個 trial**。384 = 24 trial × 16 window，剛好容納 Unity 一個 run 的 48 個 trial (每類 24 個)。
 - 單一 block 的 trial 數沒有上限 (沒有觸發時 trial 會累積到下一次觸發一起訓練)；跨 run 的 buffer 會保留，直到程式重開。
 - 預測紀錄每個模型保留最近 60000 筆 (約 11 分鐘)，更早的 trial 在計分時會因為沒有預測而被略過。
 

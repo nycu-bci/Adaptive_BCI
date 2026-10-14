@@ -75,7 +75,7 @@ class BraindecodeTrainer:
                 n_outputs=config.N_Class,
                 n_times=config.SAMPLE_RATE
             )
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        checkpoint = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
         self.model.load_state_dict(checkpoint['model_state_dict'])
 
         self.model.to(self.device)

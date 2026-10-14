@@ -69,7 +69,7 @@ class EEGPredictor:  # 調整模型需要改 self.model，和 self.load_fun 方�
                 n_outputs=config.N_Class,
                 n_times=config.SAMPLE_RATE
             )
-        checkpoint = torch.load(self.load_check_point_path, map_location=self.device)
+        checkpoint = torch.load(self.load_check_point_path, map_location=self.device, weights_only=False)
         n_chans = int(checkpoint.get('n_chans', config.N_CHANNELS))  # 例如預訓練 A 是 22 通道，從 32 通道 buffer 取子集
         self.channel_pos = config.channel_positions(n_chans)
         model = self.model_class(**dict(self.model_arg, channels=n_chans)).to(self.device)

@@ -257,7 +257,7 @@ class _ModelSlot:
 
     def init(self, batch_size, epochs, lr):
         if os.path.exists(self.base_path):
-            self.n_chans = int(torch.load(self.base_path, map_location="cpu").get("n_chans", config.N_CHANNELS))
+            self.n_chans = int(torch.load(self.base_path, map_location="cpu", weights_only=False).get("n_chans", config.N_CHANNELS))
         self.positions = config.channel_positions(self.n_chans)
         self.trainer = OnlineCalibrationTrainer(
             model_class=config.USE_MODEL,
@@ -277,7 +277,7 @@ class _ModelSlot:
 
         tag = self.trainer.tag
         best_name = f"{tag}-best.pth" if config.adaption_use_val else f"{tag}-epoch{self.trainer.num_epochs - 1}.pth"
-        checkpoint = torch.load(os.path.join(config.EEG_CHECKPOINT_TMP_BASE_FILE, best_name), map_location="cpu")
+        checkpoint = torch.load(os.path.join(config.EEG_CHECKPOINT_TMP_BASE_FILE, best_name), map_location="cpu", weights_only=False)
         checkpoint['n_chans'] = self.n_chans  # predictor 靠這個決定用哪些通道
         torch.save(checkpoint, self.save_path)
         setattr(global_value, f"{self.name}_CHECKPOINT", self.save_path)
@@ -332,7 +332,7 @@ class EEGFineTunePipeline:
 
         latest_data_path = global_value.train_np_data[-1]
         print(f"{config.TAGS.INFO.value} 載入最新校正資料: {latest_data_path}")
-        train_data = torch.load(latest_data_path, map_location="cpu")
+        train_data = torch.load(latest_data_path, map_location="cpu", weights_only=False)
 
         scores = score_block(trials)  # 微調前，用這個 block 的 live 預測替兩個模型計分
         self._decide_live(scores)
@@ -378,10 +378,10 @@ class EEGFineTunePipeline:
         with open(path, "a", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             if new_file:
-                w.writerow(["block", "n_trials", "correct_A", "correct_B", "streak", "live", "ckpt_A", "ckpt_B", "failed"])
+                w.writerow(["block", "n_trials", "correct_A", "correct_B", "streak", "live", "ckpt_A", "ckpt_B", "failed", "mode"])
             w.writerow([self.block, max(scores["A"][1], scores["B"][1]), scores["A"][0], scores["B"][0],
                         self.streak, global_value.live_model, global_value.A_CHECKPOINT, global_value.B_CHECKPOINT,
-                        "".join(failed)])
+                        "".join(failed), global_value.run_mode])
         print(f"{config.TAGS.INFO.value} block {self.block}: trial 正確數 A={scores['A']} B={scores['B']} live={global_value.live_model}")
 
 
@@ -405,7 +405,7 @@ class EEGTrainingPipeline:
 
         latest_data_path = global_value.train_np_data[-1]
         print(f"{config.TAGS.INFO.value} 載入訓練資料: {latest_data_path}")
-        train_data = torch.load(latest_data_path, map_location="cpu")
+        train_data = torch.load(latest_data_path, map_location="cpu", weights_only=False)
 
         data_x_list = [train_data['x_data']]
         data_y_list = [train_data['y_data']]

@@ -107,6 +107,11 @@ class UnityTCPReader:
                 except IndexError:
                     pass
 
+            if m.re is pat and m.group(2).upper() == "START":
+                mode = re.search(r'MODE:\s*(\w+)', msg)
+                if mode:
+                    global_value.run_mode = mode.group(1)
+
             line = msg
             if m.re is pat and m.group(2).upper() == "END":  # 只在 END 行附加 A/B 模型在 END-0.47s 的 Unity 式投票結果
                 try:
