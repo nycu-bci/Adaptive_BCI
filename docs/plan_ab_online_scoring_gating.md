@@ -178,15 +178,40 @@ Before starting: commit the Python changes made so far on a new branch, leaving 
 - Training uses only the first 4 s of each trial (`data_process_np.py:98-99`), so the 0.25 s just before the vote is never trained on.
 - Replay buffers start empty after a Python restart, so the first finetune of a resumed model trains on one block only.
 - Validation data is mostly training data; each block trains 4 epochs over the whole buffer at lr 0.002.
-- Both models were at or below chance in this test and agree on about 75% of votes, so no switching rule can be judged on it.
-- Finetune time (up to 8–9 s) is only measured (`ft_seconds`), not reduced.
+- Both models were at or below chance in this test and agree on about 75% of votes, so no switching rule can be judged on it. The 2026-10-14 `sub01/ses1` runs did not use a real brain signal; the switching rule needs a real-signal run.
+- Finetune time is only measured (`ft_seconds`), not reduced. In the 2026-10-14 test (`sub01/ses1`, runs 1, 2, 4, 5) it grew from 2.5 s (block 1) to 9–10 s, peak 13.86 s (run 4, block 27), against a 6 s trial cycle, so new weights load 1–2 trials late. Left for later (smaller buffer or fewer epochs).
 - The main loop polls once a second, adding up to 1 s before each finetune starts.
 - TCP messages have no framing; Unity drops merged prediction reads.
 - No scoring in Static runs; the `unity/` (VR) copy is not changed.
+- Disconnect panel during a song: Unity only shows the red top-right label (no panel); later.
+- Vote with 0 or 1 predictions: Unity's `AutoSaber` picks left (0 predictions) or divides by zero (1 prediction, `n - 1`); Python's replica returns no vote.
+- Unlocked reads of `valueHistory` in `LSLVisualizer.cs` and `ScaleRangeController.cs` (display only; an exception skips one frame). `Calibration.cs` is not referenced by any scene.
+- TCP message framing (`00` merged reads, already listed above) also applies to the messages Unity sends after (re)connecting; they are spaced by 50 ms.
+- With simulated EEG (`is_simulated_eeg`) Python never prints `Connected to LSL stream`, so the connection watchdog does not start.
+
+## Recording findings and fixes (2026-10-15 recording, `sub01/ses1`)
+
+Scoring, gate and swap checks all passed, but the recording showed:
+
+- **Missed song.** Unity's lobby connection was refused (`Player.log:150`, `game.exe` opened while Python was still starting). Unity dropped its stage messages (`send_string_to_python` drops when `stream == null`) and never retried; the song scene's own stage message crashed on `Config.Stage[2]` (`GameManager.Start`). Python stayed in Lobby for the whole first song and the block flag stayed set, so the first save of the next song read the log from line 0 and trained all 48 old trials as one block (19.2 s).
+- **Log-pointer trial loss.** `readLogFromPointer` moved the pointer to the end of what it read, so a late save (after the next `Trial N START`) skipped that START and dropped the trial (run1 trial 4). Predates this branch.
+- **AutoSaber vote race.** The receive thread changes `valueHistory` while `AutoSaber` iterates it. About 1 in 10,000 votes; 0 seen.
+
+Fixes:
+
+1. `readLogFromPointer`: if the last trial with a START in the read has no END, the pointer stays on that START line (earlier START-without-END trials are abandoned and not held). `newLineCount` and `trials` keep their meaning.
+2. `LobbyState.update` clears the block flag with a WARNING; `MIState.start` / `CalibrationState.start` call `Game.skipLogToEnd()` (flush, move the LOG pointer to the end, WARNING with skipped trial lines).
+3. `TCPServer.start_watchdog()` (started by `LSL.setup_lsl_inlet` through `TCPServer.on_lsl_connected`): "Waiting for Unity connection" / "Connection to unity lost" every 5 s after 3 s with no client.
+4. `unity_noVR` `TCP_Client.cs`: retry every 1 s, pending messages (cap 50), disconnect detection and reconnect, close on `OnDestroy`.
+5. Status label (top-right, icon, green/red) created in code by `TCP_Client`.
+6. `valueHistory` lock in `update_history`; `AutoSaber` copies it under the lock and counts outside.
+7. `GameManager.Start` sends the stage string only if `(int)now_stage < Config.Stage.Length`.
+
+Not verified here: Unity compile and run (start order, one Adaptive song, quit `game.exe`).
 
 ## What was done / deviations (2026-10-14)
 
-Branch `ab-online-scoring-gating`. Everything in "Files to change" was implemented; `python/tests/test_parallel_finetune.py` has 24 tests, all passing. The Unity edits (`TimeLogger.cs`, `AutoSaber.cs` in `unity_noVR`) could not be compiled or run here. Verification steps 3 to 5 need Unity with the cap and were not run.
+Branch `ab-online-scoring-gating`. Everything in "Files to change" was implemented; `python/tests/test_parallel_finetune.py` has 27 tests (24 at implementation, 3 added in the review fixes), all passing. The Unity edits (`TimeLogger.cs`, `AutoSaber.cs` in `unity_noVR`) were not compiled here, but they ran in the `sub01/ses1` tests (see "Log verification" below). Verification step 3 is covered by those runs; step 4 is done; step 5 (second song) is still open.
 
 Replay check (Verification step 2, run1 / run2 logs fed through the new reader): 48 trials each, CUT lines 23 and 16, live-model results counted by `score_block` 23 and 16. With `MODE: Adaptive` added to the START lines the reader raised the block flag 12 times per run (every 4th END); without MODE it raised none (legacy path). Measured START to CUT offset 4.245 s (run1) and 4.246 s (run2).
 
@@ -216,3 +241,26 @@ A code review of the implementation led to these changes (details in `docs/CHANG
 3. `predictions.csv` is also written after every processed block and in `go_to_training`.
 4. `--start_from subject` still resolves A and B independently; the start folders are printed and a warning is shown when they differ.
 5. `create_MInp.py` takes `--success_cut_count` instead of a code edit.
+
+## Log verification (2026-10-14, `real_time_data/sub01/ses1`, runs 1 to 6)
+
+Runs 1 (calibration song, `MODE: Static`), 2, 4, 5 (Adaptive) and 3 (Static) were checked against this plan. The signal was not a real brain signal, so accuracy says nothing about the models; only the mechanics were checked.
+
+| Check | Result |
+|---|---|
+| `WRONG_CUT` | CUT + WRONG_CUT = 48 in every run; START to vote 4.235 to 4.263 s; `AT` equals the vote time on every END line |
+| Unity-based scoring | All 96 block scores (`correct_A`, `correct_B`; runs 1, 2, 4, 5) recomputed exactly from `predictions.csv` plus the log |
+| Replica vote | The live model's Unity-style replica equals Unity's real CUT / WRONG_CUT on 192 of 192 trials; END-line `A=` / `B=` match the recomputed votes |
+| Gate | A finetuned in 46 of 48 blocks, B in 44; every skip follows the rule (no wrong trial, or run accuracy 0.75 or more); 46 `cA` and 44 `cB` files, numbered from 001 |
+| Vote flag | No `swap_time` inside a vote-flag window; the swap is skipped when no model trained and the live model did not change |
+| Static run | Run 3 has no `ab_blocks.csv` and no scoring |
+| `data_*.pt` | `trial_ids` stored; labels and failure flags match the log in all trials of runs 1, 2, 4, 5 |
+| Streak switching | Run 4 replayed by hand: the live model switches after 2 blocks in a row where the other scores higher |
+| Tests | 27 of 27 pass |
+
+Notes:
+- The `failed` column of `ab_blocks.csv` lists models whose finetune raised an exception. It is empty in all 48 blocks (no exception); it is not a trial-failure flag.
+- Run 1 is the calibration song (`MODE: Static`); it was scored and finetuned because the calibration song is allowed by the trigger rule.
+- Run 6 is empty (aborted).
+- Not verified: the other model's failure flag inside `_calibrate` (code read only), per-model buffer weights in a live run (unit tests only), and verification step 5 (a second song for the measured vote offset). The next recording will cover these.
+- Unity asset changes in `unity/` and `unity_noVR/` remain uncommitted on purpose for now.

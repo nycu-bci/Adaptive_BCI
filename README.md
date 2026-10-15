@@ -315,6 +315,13 @@ main loop 每 1 秒檢查一次旗標：
 - 流程：`data_*.pt` 存每個 trial 的前 2000 點 (4 秒)、label、failure、trial_ids → 每個模型取自己的通道 → 每個 trial 切成 16 個 window (500 點、stride 100)，去通道均值並帶通 → 4 個 trial 的 block 有 64 個 window。384 = 24 trial × 16 window，約容納一個 run (48 trial，每類 24 個)。
 - 記憶體：滿的時候 A 約 47 MB、B 約 69 MB。預測紀錄每個模型保留最近 60000 筆 (約 11 分鐘)。
 
+**啟動順序與警告 (Python / `game.exe`)**
+- 先啟動 Python，看到 `歡迎來到遊戲大廳！` 之後再開 `game.exe`。Unity 會每 1 秒重試連線，右上角標籤顯示 `Python: connected` (綠) / `Python: not connected` (紅)；連線前送出的訊息 (最多 50 則) 會在連上後依序補送。
+- `WARNING: Waiting for Unity connection`：Python 已連上 LSL (`Connected to LSL stream` 之後開始檢查)，但 3 秒內沒有任何 Unity 連線，之後每 5 秒重複，直到連上。
+- `WARNING: Connection to unity lost`：Unity 曾連上、現在沒有連線 (例如關閉 `game.exe`，或換場景時舊連線被關閉)，每 5 秒重複；Unity 重連後警告停止。
+- `WARNING: Trial data received in Lobby (Unity stage message lost); not used for training`：Python 還在 Lobby 狀態卻收到 trial 訓練旗標 (Unity 的 stage 訊息遺失)。這些 trial 不會被拿去訓練；進入 Calibration / MI 時 Python 也會把 LOG pointer 移到檔尾，並印出略過的 trial 行數。資料仍留在該 run 的 log / CSV。
+- 已知問題：歌曲進行中 Unity 斷線時沒有斷線面板，只有右上角標籤變紅。
+
 **測試與注意事項**
 - 測試：`python python/tests/test_parallel_finetune.py` (不需要 Unity 與腦波帽)。
 - 同一個 trigger 沒有新資料時 (例如 log 行數不足) 不會重複訓練舊資料，但仍會廣播 `calibration done`。

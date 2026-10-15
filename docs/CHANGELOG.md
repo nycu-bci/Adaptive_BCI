@@ -2,6 +2,24 @@
 
 Dated change log for the A/B online system. Newest first.
 
+## 2026-10-16 (2026-10-15 recording bug fixes)
+
+Plan: `docs/plan_ab_online_scoring_gating.md` ("Recording findings and fixes"). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` gives 31/31 passed (27 before, 4 new). Replay of a copy of `run1/log_20261015_151841.txt` (start at line 144, read the first 157 lines, then the full file): the first read returns trials 0-3 complete with the pointer on the `Trial 4 START` line (156); the second returns trial 4 complete plus trials 5-47, none repeated. Unity not compiled or run.
+
+- **Log pointer**: `python/main/Utils/file_pointer_reader.py` `readLogFromPointer` holds the pointer on the START line of the last trial when it has no END yet.
+- **Trials received in Lobby**: `python/main/game_state.py` `LobbyState.update` (clear flag + WARNING), new `Game.skipLogToEnd`, called from `MIState.start` and `CalibrationState.start`.
+- **Connection WARNING**: `python/main/Utils/TCPServer.py` (`start_watchdog`, `on_lsl_connected`, `ever_connected`), `python/main/Utils/LSL.py` (hook after `Connected to LSL stream`).
+- **Unity connection handling (`unity_noVR` only)**: `Assets/Script/TCP/TCP_Client.cs` (retry loop, pending messages, disconnect detection and reconnect, close on `OnDestroy`).
+- **Status label**: `Assets/Script/TCP/TCP_Client.cs` (code-created top-right canvas, circle icon, TMP text).
+- **AutoSaber lock**: `TCP_Client.update_history` and `Assets/Script/BeatSaber/Effect/AutoSaber.cs` (copy under lock, count outside).
+- **Stage message crash**: `Assets/Script/Manager/GameManager.cs` `Start` sends only if `(int)now_stage < Config.Stage.Length`.
+- **Tests added** (`python/tests/test_parallel_finetune.py`): pointer late read, pointer abandoned trial, Lobby flag and log skip, TCP watchdog.
+- **Docs**: plan (known issues, findings section), this entry, README section 4 (start order, WARNINGs).
+
+## 2026-10-15 (log verification, docs only)
+
+Checked `real_time_data/sub01/ses1` runs 1 to 6 against the plan; no code changes. Everything matched (details in the plan's "Log verification" section). Finetune time growth (2.5 s to 9-14 s) recorded in known issues. Unity asset changes left uncommitted.
+
 ## 2026-10-14 (review fixes)
 
 Tests: with the VRBCIenv interpreter, `python python/tests/test_parallel_finetune.py` gives 27/27 passed (24 before, 3 new, 2 existing adjusted). Unity not compiled or run.
