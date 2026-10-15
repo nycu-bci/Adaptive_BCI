@@ -83,6 +83,7 @@ def readLogFromPointer(path, linePointer=0):
         re.IGNORECASE
     )
     newLineCount = 0
+    startOffsets = {}  # trial idx -> 本次讀取內 START 那一行的位移
 
     print(f"{config.TAGS.INFO.value} [DEBUG] readLogFromPointer: path={path}, linePointer={linePointer}")
 
@@ -108,10 +109,17 @@ def readLogFromPointer(path, linePointer=0):
                     trialEntry.setdefault('cut', []).append(ts)
                 else:
                     trialEntry[typ] = ts
+                if typ == 'start':
+                    startOffsets[idx] = newLineCount - 1
                 if label is not None:
                     trialEntry['label'] = label
 
     newLinePointer = linePointer + newLineCount
+    # 最後一個有 START 的 trial 還沒 END (進行中)：pointer 停在它的 START，下次才讀得到完整 trial
+    if startOffsets:
+        lastIdx = max(startOffsets, key=startOffsets.get)
+        if 'end' not in trials[lastIdx]:
+            newLinePointer = linePointer + startOffsets[lastIdx]
 
     print(f"{config.TAGS.INFO.value} [DEBUG] readLogFromPointer: 讀取 {newLineCount} 行新資料, "
           f"解析 {len(trials)} 個 trials, newLinePointer={newLinePointer}")

@@ -90,6 +90,9 @@ class LobbyState(GameState):
             global_value.A_CHECKPOINT = global_value.unity_update_model_str  # 手動選的模型是 A 的新起點
             game.reload_predictors()
             global_value.update_model = False
+        if global_value.unity_marker_string_calibration == config.RECEIVE_UNITY_CALIBRATION_START_STR:
+            print(f"{config.TAGS.WARNING.value} Trial data received in Lobby (Unity stage message lost); not used for training")
+            global_value.unity_marker_string_calibration = ""
         if global_value.unity_marker_string_stage == config.GameSTATE.Calibration.value:
             game.change_state(CalibrationState())
         elif global_value.unity_marker_string_stage == config.GameSTATE.BeatSaber.value:
@@ -130,6 +133,7 @@ class CalibrationState(GameState):
 
     def start(self, game):
         print(f"\n{config.TAGS.INFO.value} 你進入了 CalibrationState")
+        game.skipLogToEnd()
         game.ft_pipeline.init_pipeline()
 
     def update(self, game):  # 需要加入一些文字 list
@@ -180,6 +184,7 @@ class MIState(GameState):
 
     def start(self, game):
         print(f"\n{config.TAGS.INFO.value} 你進入了 MIState")
+        game.skipLogToEnd()
         game.ft_pipeline.init_pipeline()
 
     def update(self, game):
@@ -297,6 +302,24 @@ class Game:
         self.csvLinePointer = 0
         self.logLinePointer = 0
         print(f"{config.TAGS.INFO.value} [DEBUG] resetFilePointers: pointer 已重設為 0")
+
+    def skipLogToEnd(self):
+        """進入 Calibration/MI 時，把 LOG pointer 移到目前檔尾：Lobby 期間記錄的 trial 不會被讀進訓練 block"""
+        self.unity_reader.flushLog()
+        skipped = 0
+        count = 0
+        try:
+            with open(self.unity_reader.filename, 'r', encoding='utf-8', errors='ignore') as f:
+                for i, line in enumerate(f):
+                    count = i + 1
+                    if i >= self.logLinePointer and line.lstrip().startswith("Trial"):
+                        skipped += 1
+        except OSError as e:
+            print(f"{config.TAGS.WARNING.value} skipLogToEnd: 無法讀取 LOG: {e}")
+            return
+        self.logLinePointer = max(self.logLinePointer, count)
+        if skipped > 0:
+            print(f"{config.TAGS.WARNING.value} 略過 Lobby 期間記錄的 {skipped} 行 trial 資料 (不用於訓練)")
 
     def saveDataAsPtFromPointer(self):
         """

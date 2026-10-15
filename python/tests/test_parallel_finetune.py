@@ -770,6 +770,96 @@ def test_switch_streak_is_read_from_config():
         env.close()
 
 
+def _trial_lines(idx, t0):
+    return [f"Trial {idx} START: {t0:.3f} LABEL: 1 MODE: Adaptive", f"Trial {idx} CUT: {t0 + 1:.3f}",
+            f"Trial {idx} END: {t0 + 2:.3f} LABEL: 1"]
+
+
+def test_log_pointer_holds_back_running_trial():
+    path = os.path.join(tempfile.mkdtemp(), "log.txt")
+    lines = []
+    for i in range(4):
+        lines += _trial_lines(i, 100 + 5 * i)
+    lines.append("Trial 4 START: 120.000 LABEL: 1 MODE: Adaptive")
+    open(path, "w").write("\n".join(lines) + "\n")
+    trials, ptr, n = readLogFromPointer(path, 0)
+    assert n == 13 and ptr == 12 and sorted(t for t, v in trials.items() if "end" in v) == [0, 1, 2, 3]
+    with open(path, "a") as f:
+        f.write("\n".join(["Trial 4 CUT: 121.000", "Trial 4 END: 122.000 LABEL: 1"] + sum((_trial_lines(i, 125 + 5 * (i - 5)) for i in range(5, 8)), [])) + "\n")
+    trials, ptr2, n2 = readLogFromPointer(path, ptr)
+    assert sorted(trials) == [4, 5, 6, 7] and all("end" in v for v in trials.values()), trials
+    assert ptr2 == ptr + n2
+    trials, ptr3, n3 = readLogFromPointer(path, ptr2)
+    assert trials == {} and n3 == 0 and ptr3 == ptr2
+
+
+def test_log_pointer_abandoned_trial_not_held():
+    path = os.path.join(tempfile.mkdtemp(), "log.txt")
+    lines = _trial_lines(3, 100) + ["Trial 4 START: 105.000 LABEL: 1 MODE: Adaptive"]
+    for i in range(5, 8):
+        lines += _trial_lines(i, 110 + 5 * (i - 5))
+    open(path, "w").write("\n".join(lines) + "\n")
+    trials, ptr, n = readLogFromPointer(path, 0)
+    assert ptr == n == len(lines) and "end" not in trials[4]
+    trials, _, n2 = readLogFromPointer(path, ptr)
+    assert trials == {} and n2 == 0
+
+
+def test_lobby_clears_block_flag_and_states_skip_lobby_log():
+    from main import game_state as gs
+    old_flag, old_stage = gv.unity_marker_string_calibration, gv.unity_marker_string_stage
+    path = os.path.join(tempfile.mkdtemp(), "log.txt")
+    lines = []
+    for i in range(3):
+        lines += _trial_lines(i, 100 + 5 * i)
+    open(path, "w").write("\n".join(lines) + "\n")
+    game = types.SimpleNamespace(
+        logLinePointer=0, unity_reader=types.SimpleNamespace(filename=path, flushLog=lambda: None),
+        ft_pipeline=types.SimpleNamespace(init_pipeline=lambda: None))
+    game.skipLogToEnd = lambda: gs.Game.skipLogToEnd(game)
+    try:
+        gv.unity_marker_string_stage = ""
+        gv.unity_marker_string_calibration = config.RECEIVE_UNITY_CALIBRATION_START_STR
+        buf = io.StringIO()
+        old_out, sys.stdout = sys.stdout, buf
+        try:
+            gs.LobbyState().update(game)
+            assert gv.unity_marker_string_calibration == ""
+            assert "Trial data received in Lobby" in buf.getvalue()
+            gs.MIState().start(game)
+            assert "9" in buf.getvalue()
+        finally:
+            sys.stdout = old_out
+        assert game.logLinePointer == len(lines)
+        with open(path, "a") as f:
+            f.write("\n".join(_trial_lines(3, 130)) + "\n")
+        trials, _, _ = readLogFromPointer(path, game.logLinePointer)
+        assert sorted(trials) == [3]
+        game.logLinePointer = 0
+        gs.CalibrationState().start(game)
+        assert game.logLinePointer == len(lines) + 3
+    finally:
+        gv.unity_marker_string_calibration, gv.unity_marker_string_stage = old_flag, old_stage
+
+
+def test_tcp_watchdog_waiting_then_silent_then_lost():
+    from main.Utils.TCPServer import TCPServer
+    server, out = TCPServer(), []
+    server.start_watchdog(check_s=0.02, grace_s=0.1, repeat_s=0.3, log=out.append)
+    time.sleep(0.2)
+    assert out and all("Waiting for Unity connection" in m for m in out), out
+    server.clients.append(object())
+    server.ever_connected = True
+    time.sleep(0.1)
+    n = len(out)
+    time.sleep(0.5)
+    assert len(out) == n                                   # 有 client 就不再警告
+    server.clients.clear()
+    time.sleep(0.25)
+    assert "Connection to unity lost" in out[-1], out
+    server.stop_event.set()
+
+
 if __name__ == "__main__":
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
