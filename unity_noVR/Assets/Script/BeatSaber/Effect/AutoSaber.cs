@@ -75,9 +75,11 @@ public class AutoSaber : MonoBehaviour
                     float maxWeight = 5f;  // 最新資料的權重
                     bool useExponential = false; // true = 指數遞增, false = 線性遞增
 
+                    int[] history;
+                    lock (tcp_predict.valueHistory) { history = tcp_predict.valueHistory.ToArray(); }
                     int ii = 0;
-                    int n = tcp_predict.valueHistory.Count;
-                    foreach (var item in tcp_predict.valueHistory)
+                    int n = history.Length;
+                    foreach (var item in history)
                     {
                         float tt = (float)ii / (n - 1);
                         float weight = useExponential
