@@ -147,7 +147,7 @@ Python:
 - `README.md` section 4, and `tests/test_parallel_finetune.py`.
 
 Documentation (in `docs/`):
-- `docs/plan_ab_online_scoring_gating.md`: this plan, including the evidence table and the known issues list, updated at the end with what was actually done and any deviation.
+- `docs/plan_ab_online_scoring_gating.md`: this plan, including the evidence table (known issues now in `docs/known_issues.md`), updated at the end with what was actually done and any deviation.
 - `docs/CHANGELOG.md`: dated change log. First entries cover the changes already made in this work (the `weights_only=False` loads, `MODE:` on START lines and the `mode` column, `--subject` / `--session` / `--start_model`, `setup_args()`, README buffer numbers), then one entry per item of this round with the files touched and the test result.
 - `docs/handoff_two_model_online.md`: left as it is; the plan document notes which of its open points this round closes.
 
@@ -174,20 +174,7 @@ Before starting: commit the Python changes made so far on a new branch, leaving 
 
 ## Known issues left out of this round
 
-- Switching is noisy: on 4-trial blocks, two chance-level models trigger a streak switch in about 13% of block pairs. A rolling window was considered and dropped because its window and margin are subjective choices.
-- Training uses only the first 4 s of each trial (`data_process_np.py:98-99`), so the 0.25 s just before the vote is never trained on.
-- Replay buffers start empty after a Python restart, so the first finetune of a resumed model trains on one block only.
-- Validation data is mostly training data; each block trains 4 epochs over the whole buffer at lr 0.002.
-- Both models were at or below chance in this test and agree on about 75% of votes, so no switching rule can be judged on it. The 2026-10-14 `sub01/ses1` runs did not use a real brain signal; the switching rule needs a real-signal run.
-- Finetune time is only measured (`ft_seconds`), not reduced. In the 2026-10-14 test (`sub01/ses1`, runs 1, 2, 4, 5) it grew from 2.5 s (block 1) to 9–10 s, peak 13.86 s (run 4, block 27), against a 6 s trial cycle, so new weights load 1–2 trials late. Left for later (smaller buffer or fewer epochs).
-- The main loop polls once a second, adding up to 1 s before each finetune starts.
-- TCP messages have no framing; Unity drops merged prediction reads.
-- No scoring in Static runs; the `unity/` (VR) copy is not changed.
-- Disconnect panel during a song: Unity only shows the red top-right label (no panel); later.
-- Vote with 0 or 1 predictions: Unity's `AutoSaber` picks left (0 predictions) or divides by zero (1 prediction, `n - 1`); Python's replica returns no vote.
-- Unlocked reads of `valueHistory` in `LSLVisualizer.cs` and `ScaleRangeController.cs` (display only; an exception skips one frame). `Calibration.cs` is not referenced by any scene.
-- TCP message framing (`00` merged reads, already listed above) also applies to the messages Unity sends after (re)connecting; they are spaced by 50 ms.
-- With simulated EEG (`is_simulated_eeg`) Python never prints `Connected to LSL stream`, so the connection watchdog does not start.
+Moved to [`docs/known_issues.md`](known_issues.md).
 
 ## Recording findings and fixes (2026-10-15 recording, `sub01/ses1`)
 

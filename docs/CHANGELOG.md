@@ -2,6 +2,10 @@
 
 Dated change log for the A/B online system. Newest first.
 
+## 2026-10-18 (docs only)
+
+- **Known issues** moved from `docs/plan_ab_online_scoring_gating.md` to the new `docs/known_issues.md` (content unchanged); the plan links to it.
+
 ## 2026-10-16 (2026-10-15 recording bug fixes)
 
 Plan: `docs/plan_ab_online_scoring_gating.md` ("Recording findings and fixes"). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` gives 31/31 passed (27 before, 4 new). Replay of a copy of `run1/log_20261015_151841.txt` (start at line 144, read the first 157 lines, then the full file): the first read returns trials 0-3 complete with the pointer on the `Trial 4 START` line (156); the second returns trial 4 complete plus trials 5-47, none repeated. Unity not compiled or run.
