@@ -412,9 +412,10 @@ public class TCP_Client : MonoBehaviour
         int state = stream != null ? 1 : 0;
         if (state == shownState) return;
         shownState = state;
-        Color c = state == 1 ? new Color(0.2f, 0.8f, 0.3f) : new Color(0.9f, 0.2f, 0.2f);
+        float alpha = (GM != null && GM.now_stage != Stage.LOBBY) ? 0.4f : 1f; // 歌曲中變淡，降低干擾
+        Color c = state == 1 ? new Color(0.2f, 0.8f, 0.3f, alpha) : new Color(0.9f, 0.2f, 0.2f, alpha);
         statusIcon.color = c;
         statusText.color = c;
-        statusText.text = state == 1 ? "Python: connected" : "Python: not connected";
+        statusText.text = state == 1 ? "Connected" : "Not Connected";
     }
 }
