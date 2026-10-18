@@ -1,18 +1,166 @@
 # Known issues
 
-Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_ab_online_scoring_gating.md` on 2026-10-18; add new issues here and remove them when fixed (note the fix in `docs/CHANGELOG.md`).
+Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_ab_online_scoring_gating.md` on 2026-10-18. Add new issues here, and remove them when fixed (note the fix in `docs/CHANGELOG.md`).
 
-- Switching is noisy: on 4-trial blocks, two chance-level models trigger a streak switch in about 13% of block pairs. A rolling window was considered and dropped because its window and margin are subjective choices.
-- Training uses only the first 4 s of each trial (`data_process_np.py:98-99`), so the 0.25 s just before the vote is never trained on.
-- Replay buffers start empty after a Python restart, so the first finetune of a resumed model trains on one block only.
-- Validation data is mostly training data; each block trains 4 epochs over the whole buffer at lr 0.002.
-- Both models were at or below chance in this test and agree on about 75% of votes, so no switching rule can be judged on it. The 2026-10-14 `sub01/ses1` runs did not use a real brain signal; the switching rule needs a real-signal run.
-- Finetune time is only measured (`ft_seconds`), not reduced. In the 2026-10-14 test (`sub01/ses1`, runs 1, 2, 4, 5) it grew from 2.5 s (block 1) to 9–10 s, peak 13.86 s (run 4, block 27), against a 6 s trial cycle, so new weights load 1–2 trials late. Left for later (smaller buffer or fewer epochs).
-- The main loop polls once a second, adding up to 1 s before each finetune starts.
-- TCP messages have no framing; Unity drops merged prediction reads.
-- No scoring in Static runs; the `unity/` (VR) copy is not changed.
-- Disconnect panel during a song: Unity only shows the red top-right label (no panel); later.
-- Vote with 0 or 1 predictions: Unity's `AutoSaber` picks left (0 predictions) or divides by zero (1 prediction, `n - 1`); Python's replica returns no vote.
-- Unlocked reads of `valueHistory` in `LSLVisualizer.cs` and `ScaleRangeController.cs` (display only; an exception skips one frame). `Calibration.cs` is not referenced by any scene.
-- TCP message framing (`00` merged reads, already listed above) also applies to the messages Unity sends after (re)connecting; they are spaced by 50 ms.
-- With simulated EEG (`is_simulated_eeg`) Python never prints `Connected to LSL stream`, so the connection watchdog does not start.
+**Severity**
+- **High**: can make the results or the study's conclusion wrong without any visible sign.
+- **Medium**: lowers model quality, wastes data or delays adaptation. Visible in the logs, or it has a workaround.
+- **Low**: rare, display-only, an edge case or out of scope.
+
+## Summary (most severe first)
+
+| ID | Severity | Issue | Area |
+|---|---|---|---|
+| H1 | High | Live-model switching is noisy | Python, switching |
+| H2 | High | Switching rule not yet tested with a real brain signal | Study |
+| H3 | High | Validation data is mostly training data | Python, training |
+| M1 | Medium | Finetune is slower than a trial cycle | Python, training |
+| M2 | Medium | Training ignores the 0.25 s just before the vote | Python, data |
+| M3 | Medium | Replay buffers are empty after a Python restart | Python, training |
+| M4 | Medium | A song started while the label is red is not trained (added 2026-10-18) | Unity, connection |
+| L1 | Low | Main loop polls once per second | Python, timing |
+| L2 | Low | TCP messages have no framing | Unity + Python, TCP |
+| L3 | Low | Vote with 0 or 1 predictions | Unity, vote |
+| L4 | Low | Messages kept while disconnected can be stale (added 2026-10-18) | Unity, connection |
+| L5 | Low | Unlocked reads of `valueHistory` in display scripts | Unity, display |
+| L6 | Low | No disconnect panel during a song | Unity, UI |
+| L7 | Low | No connection watchdog with simulated EEG | Python, connection |
+| L8 | Low | No scoring in Static runs; `unity/` (VR) copy not updated | Scope |
+
+## Details
+
+### H1. Live-model switching is noisy (High)
+- **What:** in `--live_model auto`, Python gives control to the other model when it scores strictly higher on 2 blocks in a row (`_decide_live` in `python/main/EEG/EEG_Train.py`, `switch_streak` = 2).
+- **Why:** a block has only 4 trials, so each score is 0, 25, 50, 75 or 100% and luck dominates. Two chance-level models trigger a switch in about 13% of block pairs.
+- **Effect:**
+  - The live model can change because of chance, not because the other model is better.
+  - The live model is the one controlling the saber and the one whose CUT/WRONG_CUT is Unity's real result. So noise here changes both what the subject sees and how each model is scored.
+- **Considered:** a rolling window over more trials. Dropped for now, because its window size and margin are subjective choices.
+- **Fix ideas:** larger blocks, a longer streak, or a statistical test on the accumulated trials (for example a binomial test on the difference).
+
+### H2. Switching rule not yet tested with a real brain signal (High)
+- **What:** no recording so far shows whether switching picks the better model.
+- **Evidence:**
+  - The 2026-10-14 runs did not use a real brain signal. Both models were at or below chance and agreed on about 75% of votes.
+  - The 2026-10-15 recording used a real signal, but with `--live_model A`, so switching was off. B scored higher than A in 5 of 7 runs: runs 2, 3, 4, 6 and 7, for example run 7 at 40 vs 46 of 48. A was higher in run 1 (65 vs 56 of 96) and run 5 (38 vs 37).
+- **Effect:** the A/B design's main decision is unverified.
+- **Next step:** run a real-signal session with `--live_model auto` and check:
+  - whether the live model changes;
+  - when it changes;
+  - whether the accuracy after a switch is higher.
+
+### H3. Validation data is mostly training data (High)
+- **What:** each block's finetune runs 4 epochs and keeps the epoch with the lowest validation loss (`OnlineCalibrationTrainer.train` in `python/main/EEG/MI_train.py`). Validation comes from the replay buffer's validation list.
+- **Why:**
+  - While a class has at most 384 windows, every new window is added to both the training list and the validation list.
+  - Only windows pushed out of a full training list are validation-only.
+  - 384 windows per class is about one run (48 trials). So during the first run, validation is the same data as training.
+- **Effect:**
+  - The "best validation epoch" is in practice the best training epoch.
+  - Overfitting can't be detected, and checkpoint selection gives no real protection.
+  - Combined with 4 epochs over the whole buffer at lr 0.002 per block, models can drift with no warning.
+- **Fix ideas:**
+  - hold out whole trials (not windows) for validation;
+  - or validate on the next block before training on it.
+
+### M1. Finetune is slower than a trial cycle (Medium)
+- **What:** a block's finetune (both models in parallel) takes longer than one trial (6 s).
+- **Evidence:**
+  - 2026-10-14: 2.5 s at block 1, growing to 9–10 s (peak 13.86 s, run 4 block 27).
+  - 2026-10-15: up to 10.8 s for normal blocks, and 19.2 s for the one 48-trial block.
+  - The time grows as the replay buffer fills, because each finetune trains on the whole buffer.
+  - It's measured in `ab_blocks.csv` (`ft_seconds`) but not reduced.
+- **Effect:**
+  - New weights load 1–2 trials into the next block, so those trials still use the old weights.
+  - While a finetune runs, the main loop is blocked. A long one delays the next block's save; that's how a trial was lost before the 2026-10-16 pointer fix.
+- **Fix ideas:**
+  - fewer epochs, or a smaller or capped buffer;
+  - train on a subsample of the buffer;
+  - run the save on its own thread.
+
+### M2. Training ignores the 0.25 s just before the vote (Medium)
+- **What:** each trial is cut to its first 2000 samples (4 s at 500 Hz) for training (`python/main/EEG/data_process_np.py:99-100`). Unity votes at START + 4.24–4.26 s.
+- **Effect:**
+  - The predictions that decide the vote come from windows that include the last 0.25 s, which the models never trained on.
+  - It's a systematic mismatch between training and use. Its size is unknown.
+- **Fix idea:** cut trials up to the vote time (CUT or WRONG_CUT timestamp) instead of a fixed 4 s.
+
+### M3. Replay buffers are empty after a Python restart (Medium)
+- **What:** each model's replay buffer lives only in memory (`ReplayBuffer` in `MI_train.py`). It is never saved, so it's empty after a restart, while the checkpoints are resumed (`--start_from session`).
+- **Effect:**
+  - The first finetune after a restart trains on one block only: 4 trials = 64 windows, 4 epochs at lr 0.002.
+  - That can pull a well-trained resumed model towards a few trials.
+- **Workaround:** avoid restarting Python within a session.
+- **Fix ideas:**
+  - save the buffers with the checkpoints;
+  - or refill them from the session's `data_*.pt` files at start.
+
+### M4. A song started while the label is red is not trained (Medium, added 2026-10-18)
+- **What:**
+  - The `MI` stage message that moves Python into a song comes from the lobby (`SceneLoaderManager.LoadScene`), sent just before the scene changes.
+  - If the lobby isn't connected at that moment, the message is held as pending. Then the lobby is destroyed by the scene change, so the message is lost.
+  - The song scene doesn't send a stage message: its `now_stage` (2) has no entry in `Config.Stage`, so `GameManager.Start` now skips the send.
+- **Effect:**
+  - Python stays in Lobby for the whole song. It prints `WARNING: Trial data received in Lobby` every 4 trials, and skips those trials when the next song starts.
+  - The song's data is logged but not trained or scored. The subject's time is wasted, though nothing is corrupted.
+- **Workaround:** start Python first, open `game.exe` after `歡迎來到遊戲大廳！`, and start a song only when the label is green.
+- **Fix ideas:**
+  - let the song scene send `MI` itself once connected: give `MI` / `MI_Cross` `now_stage: MI`, or add the stage string, after checking how Python reacts to it;
+  - or keep one `TCP_Client` across scenes (`DontDestroyOnLoad`).
+
+### L1. Main loop polls once per second (Low)
+- **What:** `Game.start` (`python/main/game_state.py`) checks the state, then sleeps 1 s.
+- **Effect:**
+  - Up to 1 s passes between a block's last END and the start of its save and finetune.
+  - Before the 2026-10-16 pointer fix, this left only about 50 ms of margin before the next START (which comes 1.05 s after END). The fix removed that risk.
+  - Now it only delays each finetune by up to 1 s.
+- **Fix idea:** wake the loop on an event when the block flag is raised.
+
+### L2. TCP messages have no framing (Low)
+- **What:** both sides read up to 1024 bytes per call (`conn.recv(1024)` in `TCPServer.py`, `stream.Read` in `TCP_Client.cs`) with no message separator. Two messages sent close together can arrive as one.
+- **Effect:**
+  - Unity accepts a prediction only if the read is exactly `"0"` or `"1"`, so a merged read such as `"00"` is dropped.
+  - On Python's side, a merged read would hit an exact-match check and break it.
+- **Evidence (2026-10-15):**
+  - Unity: 2 merged reads out of about 970,000 prediction messages (`Player.log`).
+  - Python: 0 merged trial messages.
+- **Mitigation:** since 2026-10-16, `TCP_Client` spaces the messages it sends after (re)connecting by 50 ms.
+- **Fix idea:** add a newline delimiter on both sides and split on it.
+
+### L3. Vote with 0 or 1 predictions (Low)
+- **What:** `AutoSaber` weights the predictions it holds.
+  - With 0 predictions, it compares 0 ≥ 0 and always picks the left saber.
+  - With 1 prediction, the weight uses `(float)ii / (n - 1)`, a division by zero. The arithmetic then works with NaN and the result is meaningless.
+  - Python's replica (`trial_scoring.unity_vote`) returns "no vote" when there are fewer than 2 predictions.
+- **Effect:** Unity's result and Python's replica disagree for that trial. This can only happen in the first moments after a connection. Normally the history (100 predictions, about 45 per second) is full long before the first vote at START + 4.25 s.
+- **Fix idea:** in `AutoSaber`, skip the vote, or log it as "no vote", when fewer than 2 predictions are available.
+
+### L4. Messages kept while disconnected can be stale (Low, added 2026-10-18)
+- **What:** since 2026-10-16, `TCP_Client` keeps up to 50 messages sent while disconnected and sends them after it connects. The list belongs to the scene's client and is lost on a scene change.
+- **Effect:** if Python is down during a song and starts mid-song, it receives up to 50 old trial lines. They land in the run log while Python is in Lobby: the Lobby warning fires, and they are skipped when the next song starts. No training effect, just old lines in the log.
+- **Fix idea:** drop pending messages older than a few seconds.
+
+### L5. Unlocked reads of `valueHistory` in display scripts (Low)
+- **What:** `LSLVisualizer.cs` and `ScaleRangeController.cs` read `valueHistory` with `foreach` every frame without the lock. `AutoSaber` and `update_history` use the lock since 2026-10-16.
+- **Effect:** a prediction arriving during the read throws `InvalidOperationException` and skips that frame of the on-screen bar. In the 2026-10-15 `Player.log` this happened 118 times (`LSLVisualizer`) and 2 times (`ScaleRangeController`). It is display only: no effect on votes or data.
+- **Note:** `Calibration.cs` has the same pattern but is not used by any scene.
+- **Fix:** the same as `AutoSaber`, copy under `lock (valueHistory)`.
+
+### L6. No disconnect panel during a song (Low)
+- **What:** if the connection drops during a song, Unity only turns the top-right label red, switches to simulated mode and retries every 1 s. Python prints `WARNING: Connection to unity lost`.
+- **Effect:** the subject keeps playing. Votes during the gap are not brain-controlled, and there is no clear prompt to stop.
+- **Later improvement:** a pause panel shown only after a connection existed, so UI-only testing never sees it.
+
+### L7. No connection watchdog with simulated EEG (Low)
+- **What:** the watchdog starts when `LSL.setup_lsl_inlet` prints `Connected to LSL stream`. With `is_simulated_eeg` (`config.json`), that line never runs.
+- **Effect:** no "Waiting for Unity connection" or "Connection to unity lost" warnings in simulated-EEG tests.
+- **Fix idea:** also start the watchdog when simulated EEG starts.
+
+### L8. No scoring in Static runs; `unity/` (VR) copy not updated (Low, scope)
+- **What:**
+  - Static runs (other than the calibration song) are not scored or finetuned, by design.
+  - All Unity changes of this work (`WRONG_CUT`, `MODE`, the reconnect and status label, the AutoSaber lock, the stage guard) are only in `unity_noVR/`. The VR project `unity/` has none of them.
+- **Effect:**
+  - Static runs can be compared only offline, from `predictions.csv` and the log.
+  - The VR build runs on Python's older path. Without `MODE`, Python follows Unity's own block trigger. Without `WRONG_CUT`, a wrong trial is only known from its END line (vote time estimated as END − 0.70 s).
+- **Fix:** port the `unity_noVR` script changes to `unity/` when the VR setup is used again.
