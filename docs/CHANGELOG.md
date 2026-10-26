@@ -1,24 +1,64 @@
 # Changelog
 
-Dated change log for the A/B online system. Newest first.
+Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
+
+## 2026-10-27 (H4 fix: EEG file start time = first sample)
+
+Check: `python python/tests/test_eeg_reader_timing.py` 5/5. The end-to-end test runs the real reader against a local LSL stream (32 ch, 500 Hz, 50-sample chunks stamped 0.1 s before push): `Record datetime + Timestamp` matches each sample's true Unix time within 0.57 ms max over 1250 rows. The same test on the old code is off by 961 ms. All other test files pass (`test_parallel_finetune` 31/31, `test_session_log` 2/2, `test_cut_compare` 8/8, `test_errp_analysis` 11/11). Not yet checked with the real amplifier.
+
+- **Connect first**: [`CygnusEEGReader.read_eeg`](../python/main/EEG/CygnusEEGReader.py) connects to LSL (`setup_lsl_inlet`, then `inlet.open_stream`) before creating the CSV, and reads `inlet.time_correction()` (0.0 with a WARNING if it fails).
+- **Start time from the first sample**: the CSV is created when the first sample arrives, with `Record datetime = fsample_ts = first_ts_lsl + time_correction + (time.time() − local_clock())`. Row `Timestamp` is unchanged (`ts − first_ts_lsl`), so Unix time of a row = `Record datetime + Timestamp`, and trial cuts `START − Record datetime` land on the right samples. One INFO line per run prints `fsample_ts`, the time correction and the arrival delay.
+- **Header format**: `Record datetime` is always written with 6 microsecond digits (`str(datetime)` dropped them at exactly 0, which the readers can't parse). Other header lines and the row format are unchanged; readers unchanged.
+- **Simulated mode** (configured or fallback): unchanged; the file is created at the start with the current time.
+- **No sample in a run**: the CSV is never created; [`readCsvFromPointer`](../python/main/Utils/file_pointer_reader.py) returns "no data" for a missing file instead of raising.
+- **Existing recordings** are not changed and still need the per-run lag correction (H4 in [`known_issues.md`](known_issues.md)).
+
+## 2026-10-20 (48 trials per song, `unity_noVR` only)
+
+Plan: [`plan_48_trial_songs.md`](plan_48_trial_songs.md). Check: `python python/else/music_tools/extend_maps_to_48.py` gives OK for all 5 maps (240 notes, 48 groups of 5 by a Python port of `GroupNotesByRules`, median start-to-start 6.8-7.0 s, last note 339-354 s). Unity not compiled or run.
+
+- **Songs**: calibration `ShriekAndOri`, run1 `ClimbingTheGinsoTree`, run2 `NowUseTheLight`, run3 `LumaPools`, run4 `OriAndTheBlindForest` go from 40 to 48 trials with the same trial timing (5 notes over ~3.0 s, ~3.7 s gap).
+- **Map script**: new [`extend_maps_to_48.py`](../python/else/music_tools/extend_maps_to_48.py) writes `<map>_48.dat` beside each 40-trial map in `StreamingAssets/{Calibration,run1..run4}` (originals unchanged).
+- **Song assets**: `file_names[0]` in the 5 assets under `Assets/SO/Songs/` now points at the `_48.dat` maps.
+- **Audio loop**: 48 trials end after the ~300 s audio, so [`BeatSaberInfoLoader.cs`](../unity_noVR/Assets/Script/BeatSaber/SongMapProcess/BeatSaberInfoLoader.cs#L22) gets `loop_audio` (default true), applied at [line 90](../unity_noVR/Assets/Script/BeatSaber/SongMapProcess/BeatSaberInfoLoader.cs#L90) before playback.
+- **Not done here**: the "MI trial: 48" label in `SongSelectMenu.cs` was already edited in the working tree (that file also shows line-ending/encoding noise in git).
+
+## 2026-10-19 (Unity: static sabers, charging feedback on the fixation bars, `unity_noVR` only)
+
+Built in the Editor in the new scene `MI_v2.unity`; this entry was written on 2026-10-20 from the saved files. Unity not compiled or run from here, and no tests apply.
+
+- **Static sabers**: new [`Static_Left_saber.mat` / `Static_Right_saber.mat`](../unity_noVR/Assets/Material/Saber/) (`_ColorUp` ≈ `_ColorDown`, so `_scale_range` no longer changes the look). In `MI_v2` the saber mesh `Cylinder.005` of each saber uses them; the originals `Left_saber.mat` / `Right_saber.mat` are untouched by design (`MI`, `MI_Cross`, `Lobby` still reference them).
+- **Fixation charging**: the charging fill moved from the sabers to the two side bars of `env/fixation` in `MI_v2`. Cube (1) (left, x = -2) uses new [`Fixation_Left.mat`](../unity_noVR/Assets/Material/env/Fixation_Left.mat) (`_Direction` 1), Cube (3) (right, x = +2) uses new [`Fixation_Right.mat`](../unity_noVR/Assets/Material/env/Fixation_Right.mat) (`_Direction` -1), Cube (2) keeps `Line 2.mat`. Bar scale X is 4.
+- **Shader**: new [`Fixation_Shader.shadergraph`](../unity_noVR/Assets/Material/Saber/Fixation_Shader.shadergraph), a copy of `GradientShader` that fills along local X: edge = `_scale_range / 0.5 - 0.5`, `Step(edge, X * _Direction)`, `Lerp(ColorUp, ColorDown, step)` to BaseColor; emission stays `_EmissionHDR`. Since a cube's local X runs from -0.5 to 0.5, the fill is 0-100% of the bar's length at `_scale_range` 0-0.5, whatever the scale. The original `GradientShader` is unchanged.
+- **Controller**: `ScaleRangeController` on the TCP object in `MI_v2` is enabled and now points at `Fixation_Left` / `Fixation_Right` (no code change); `speedUp` / `speedDown` 0.2 / 0.2.
+- **Side effects seen in git**: `Right_saber.mat` `_scale_range` 0.5 to 0.46951 and `Fixation_Right.mat` saved with `_scale_range` 0.5 (play-mode writes by the controller); reset to 0 before committing if a clean default is wanted. `BeatmapSpawner.cs` and `Lobby.unity` also show many changed lines; for `BeatmapSpawner.cs` the diff is only Chinese comments re-saved as UTF-8 (not checked for the other files).
+- **Docs**: [`plan_finetune_evaluation.md`](plan_finetune_evaluation.md) (draft, whether online finetuning helps and whether the gate is right); not an implemented change.
+
+## 2026-10-19 (ErrP analysis, offline)
+
+Plan: [`plan_errp_analysis.md`](plan_errp_analysis.md). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_errp_analysis.py` gives 11/11 passed (synthetic 32-ch CSV + log with an injected FCz negativity; VRBCIenv has no pytest). No online code changed.
+
+- **Script**: [`errp_analysis.py`](../python/analysis/errp_analysis.py) tests whether wrong votes (`WRONG_CUT`) show an ErrP vs correct ones (`CUT`) on `sub01/ses1` runs 1-7 (alignment check, ERP + cluster/window tests, confound controls, leave-one-run-out decoding). Results in `python/analysis/results/errp/` (`summary.txt`, figures e1-e7).
+- **Log parsing**: trial numbers restart inside a log (run1 has trials 0-47 twice), so a new trial opens at every `START`.
+- **Tests**: [`test_errp_analysis.py`](../python/tests/test_errp_analysis.py).
 
 ## 2026-10-18 (docs only)
 
-- **Known issues** moved from `docs/plan_ab_online_scoring_gating.md` to the new `docs/known_issues.md` (content unchanged); the plan links to it.
+- **Known issues** moved from [`plan_ab_online_scoring_gating.md`](plan_ab_online_scoring_gating.md) to the new [`known_issues.md`](known_issues.md) (content unchanged); the plan links to it.
 
 ## 2026-10-16 (2026-10-15 recording bug fixes)
 
-Plan: `docs/plan_ab_online_scoring_gating.md` ("Recording findings and fixes"). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` gives 31/31 passed (27 before, 4 new). Replay of a copy of `run1/log_20261015_151841.txt` (start at line 144, read the first 157 lines, then the full file): the first read returns trials 0-3 complete with the pointer on the `Trial 4 START` line (156); the second returns trial 4 complete plus trials 5-47, none repeated. Unity not compiled or run.
+Plan: [`plan_ab_online_scoring_gating.md`](plan_ab_online_scoring_gating.md) ("Recording findings and fixes"). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` gives 31/31 passed (27 before, 4 new). Replay of a copy of `run1/log_20261015_151841.txt` (start at line 144, read the first 157 lines, then the full file): the first read returns trials 0-3 complete with the pointer on the `Trial 4 START` line (156); the second returns trial 4 complete plus trials 5-47, none repeated. Unity not compiled or run.
 
-- **Log pointer**: `python/main/Utils/file_pointer_reader.py` `readLogFromPointer` holds the pointer on the START line of the last trial when it has no END yet.
-- **Trials received in Lobby**: `python/main/game_state.py` `LobbyState.update` (clear flag + WARNING), new `Game.skipLogToEnd`, called from `MIState.start` and `CalibrationState.start`.
-- **Connection WARNING**: `python/main/Utils/TCPServer.py` (`start_watchdog`, `on_lsl_connected`, `ever_connected`), `python/main/Utils/LSL.py` (hook after `Connected to LSL stream`).
-- **Unity connection handling (`unity_noVR` only)**: `Assets/Script/TCP/TCP_Client.cs` (retry loop, pending messages, disconnect detection and reconnect, close on `OnDestroy`).
-- **Status label**: `Assets/Script/TCP/TCP_Client.cs` (code-created top-right canvas, circle icon, TMP text).
-- **AutoSaber lock**: `TCP_Client.update_history` and `Assets/Script/BeatSaber/Effect/AutoSaber.cs` (copy under lock, count outside).
-- **Stage message crash**: `Assets/Script/Manager/GameManager.cs` `Start` sends only if `(int)now_stage < Config.Stage.Length`.
-- **Tests added** (`python/tests/test_parallel_finetune.py`): pointer late read, pointer abandoned trial, Lobby flag and log skip, TCP watchdog.
-- **Docs**: plan (known issues, findings section), this entry, README section 4 (start order, WARNINGs).
+- **Log pointer**: [`file_pointer_reader.py` `readLogFromPointer`](../python/main/Utils/file_pointer_reader.py#L64) holds the pointer on the START line of the last trial when it has no END yet.
+- **Trials received in Lobby**: [`game_state.py` `LobbyState.update`](../python/main/game_state.py#L87) (clear flag + WARNING), new [`Game.skipLogToEnd`](../python/main/game_state.py#L306), called from [`MIState.start`](../python/main/game_state.py#L185) and [`CalibrationState.start`](../python/main/game_state.py#L134).
+- **Connection WARNING**: [`TCPServer.py`](../python/main/Utils/TCPServer.py) ([`start_watchdog`](../python/main/Utils/TCPServer.py#L42), [`on_lsl_connected`](../python/main/Utils/TCPServer.py#L9), [`ever_connected`](../python/main/Utils/TCPServer.py#L29)), [`LSL.py`](../python/main/Utils/LSL.py#L19) (hook after `Connected to LSL stream`).
+- **Unity connection handling (`unity_noVR` only)**: [`TCP_Client.cs`](../unity_noVR/Assets/Script/TCP/TCP_Client.cs) (retry loop, pending messages, disconnect detection and reconnect, close on [`OnDestroy`](../unity_noVR/Assets/Script/TCP/TCP_Client.cs#L263)).
+- **Status label**: [`TCP_Client.cs` `CreateStatusLabel`](../unity_noVR/Assets/Script/TCP/TCP_Client.cs#L347) (code-created top-right canvas, circle icon, TMP text).
+- **AutoSaber lock**: [`TCP_Client.update_history`](../unity_noVR/Assets/Script/TCP/TCP_Client.cs#L252) and [`AutoSaber.cs`](../unity_noVR/Assets/Script/BeatSaber/Effect/AutoSaber.cs) (copy under lock, count outside).
+- **Stage message crash**: [`GameManager.cs` `Start`](../unity_noVR/Assets/Script/Manager/GameManager.cs#L82) sends only if `(int)now_stage < Config.Stage.Length`.
+- **Tests added** ([`test_parallel_finetune.py`](../python/tests/test_parallel_finetune.py)): [pointer late read](../python/tests/test_parallel_finetune.py#L778), [pointer abandoned trial](../python/tests/test_parallel_finetune.py#L796), [Lobby flag and log skip](../python/tests/test_parallel_finetune.py#L808), [TCP watchdog](../python/tests/test_parallel_finetune.py#L845).
+- **Docs**: [plan](plan_ab_online_scoring_gating.md) (known issues, findings section), this entry, [README](../README.md) section 4 (start order, WARNINGs).
 
 ## 2026-10-15 (log verification, docs only)
 
@@ -28,37 +68,37 @@ Checked `real_time_data/sub01/ses1` runs 1 to 6 against the plan; no code change
 
 Tests: with the VRBCIenv interpreter, `python python/tests/test_parallel_finetune.py` gives 27/27 passed (24 before, 3 new, 2 existing adjusted). Unity not compiled or run.
 
-- **Calibration song trigger (High)**: Unity sends `Calibration` and then `MI` right away, so the stage string was already `MI` during the calibration song and `MODE: Static` never triggered finetuning. New `global_value.is_calibration_run` is set when the `Calibration` stage message arrives (`UnityMarkerReader.process_message`), reset in `reset_run_state()`, used by `should_train_after`. Test replays Calibration, MI, START with `MODE: Static` and ENDs 0-3; and checks no trigger without the Calibration message.
-- **No swap when nothing changed**: `EEGFineTunePipeline.models_changed` (any model trained or live model changed by `_decide_live`); `Game.swap_in_new_models` returns early otherwise (no vote flag wait, no reload, `swap_time` stays empty in `ab_blocks.csv`).
-- **Duplicate import** of `trial_scoring` removed from `python/main/game_state.py`.
-- **predictions.csv robustness**: new `Game.dump_predictions()` called after `run_calibration` in `MIState.update` and `CalibrationState.update`, in `go_to_training`, and in `go_to_lobby`. The file is still rewritten completely from `run_start_time`. The in-memory log is still capped at 60000 entries per model.
-- **`--start_from subject` visibility**: `setup_args` prints the source folder of the A and B start checkpoints and a WARNING when they differ; argparse help and README section 4 document it. Behaviour unchanged (A and B resolved independently).
-- **`create_MInp.py`**: `--success_cut_count` (default 1; use 5 for old logs) replaces the hard-coded constant (`DEFAULT_SUCCESS_CUT_COUNT`); threaded through `process_data_dir`, `EEGSelfDataLoader`, `EEGDataLoader`. `python/else/pipeline.py` got the same option and passes it on; existing callers keep the default.
+- **Calibration song trigger (High)**: Unity sends `Calibration` and then `MI` right away, so the stage string was already `MI` during the calibration song and `MODE: Static` never triggered finetuning. New [`global_value.is_calibration_run`](../python/main/Utils/global_value.py#L48) is set when the `Calibration` stage message arrives ([`UnityMarkerReader.process_message`](../python/main/Utils/UnityMarkerReader.py#L69)), reset in `reset_run_state()`, used by [`should_train_after`](../python/main/Utils/UnityMarkerReader.py#L147). Test replays Calibration, MI, START with `MODE: Static` and ENDs 0-3; and checks no trigger without the Calibration message.
+- **No swap when nothing changed**: [`EEGFineTunePipeline.models_changed`](../python/main/EEG/EEG_Train.py#L320) (any model trained or live model changed by [`_decide_live`](../python/main/EEG/EEG_Train.py#L412)); [`Game.swap_in_new_models`](../python/main/game_state.py#L243) returns early otherwise (no vote flag wait, no reload, `swap_time` stays empty in `ab_blocks.csv`).
+- **Duplicate import** of `trial_scoring` removed from [`game_state.py`](../python/main/game_state.py).
+- **predictions.csv robustness**: new [`Game.dump_predictions()`](../python/main/game_state.py#L256) called after `run_calibration` in `MIState.update` and `CalibrationState.update`, in [`go_to_training`](../python/main/game_state.py#L40), and in [`go_to_lobby`](../python/main/game_state.py#L53). The file is still rewritten completely from `run_start_time`. The in-memory log is still capped at 60000 entries per model.
+- **`--start_from subject` visibility**: [`setup_args`](../python/main_start.py#L61) prints the source folder of the A and B start checkpoints and a WARNING when they differ; argparse help and README section 4 document it. Behaviour unchanged (A and B resolved independently).
+- **[`create_MInp.py`](../python/else/preprocessing/create_MInp.py)**: `--success_cut_count` (default 1; use 5 for old logs) replaces the hard-coded constant ([`DEFAULT_SUCCESS_CUT_COUNT`](../python/else/preprocessing/create_MInp.py#L25)); threaded through `process_data_dir`, `EEGSelfDataLoader`, `EEGDataLoader`. [`pipeline.py`](../python/else/pipeline.py#L59) got the same option and passes it on; existing callers keep the default.
 
 ## 2026-10-14: Unity-based scoring, per-model finetune gate, WRONG_CUT, per-subject checkpoints
 
 Plan: `docs/plan_ab_online_scoring_gating.md`. Branch `ab-online-scoring-gating`. Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` gives 24/24 passed. Unity changes are not compiled or run.
 
-- **WRONG_CUT log line (Unity, `unity_noVR` only)**: `Assets/Script/FileProcess/TimeLogger.cs` (`LogType.WrongCut`, writes `Trial N WRONG_CUT: <ts>`), `Assets/Script/BeatSaber/Effect/AutoSaber.cs` (log call before both `wrong_hit += 1; break;`).
-- **Log parsing accepts WRONG_CUT**: `python/main/Utils/UnityMarkerReader.py`, `python/main/Utils/file_pointer_reader.py`, `python/main/EEG/data_process_np.py`, `python/else/preprocessing/create_MInp.py`. Without this the line was dropped from the run log.
-- **Unity-based scoring**: `python/main/Utils/trial_scoring.py` `score_block` now returns `(scores, per_trial)`. Vote time is the CUT / WRONG_CUT timestamp (fallback END minus 0.70 s); the broadcasting model gets Unity's result, the other model gets the replica vote at that time. `AT` on END lines is the vote time. `prediction_log_offset_s` 0.47 to 0.70 (`python/main/Utils/config.py`, `python/config.json`). Whole-trial vote no longer used online (`window_vote` kept).
-- **Broadcasting model tracking**: `python/main/Utils/global_value.py` (`broadcast_model`, `trial_live`, `reset_run_state`), set in `Game.reload_predictors` (`python/main/game_state.py`).
-- **Python-side trigger**: `UnityMarkerReader.should_train_after`; every `trial_train_interval`-th END when `MODE` is known and (Adaptive or Calibration song); Unity's own calibration_start is ignored then; legacy behaviour when no `MODE`.
-- **Per-model finetune gate**: `python/main/EEG/EEG_Train.py` `_gates` (at least one wrong trial in the block and run accuracy below `finetune_acc_threshold` 0.75; counters reset when `runCount` changes). Both models always add the block to their own buffer.
-- **ReplayBuffer split from training**: `python/main/EEG/MI_train.py` new `ReplayBuffer`; `OnlineCalibrationTrainer.train(train_set, val_set)` trains only. Removed `global_value.replay_buffer` / `replay_buffer_val`; deleted `python/else/pretraining/phase2_calibration_sim.py`.
-- **Failure weighting**: `success_cut_count` (new key, 1) and WRONG_CUT in `data_process_np.py` / `create_MInp.py`; `trial_ids` stored in `data_*.pt` (`python/main/game_state.py`, `EEGDataLoader.get_trial_ids_np`) and kept aligned through `arrange_by_label`; the non-broadcasting model's failure flag is "its replica vote was wrong" (`EEG_Train._failures_per_model`).
-- **Vote flag and swap**: `trial_scoring` (`on_trial_start`, `on_trial_vote`, `on_trial_end`, `vote_flag_on`, `wait_vote_flag_off`), new keys `vote_offset_s` (4.25), `swap_guard_s` (1.5); `Game.swap_in_new_models` waits for the flag (3 s timeout) before `reload_predictors`.
-- **ab_blocks.csv**: columns `ft_A, ft_B, ft_seconds, swap_time` appended (existing positions unchanged); `EEGFineTunePipeline.record_swap` fills `swap_time`.
-- **predictions.csv**: `trial_scoring.dump_predictions`, written when a run ends (`go_to_lobby`).
-- **Checkpoints**: finetuned `cA_NNN` / `cB_NNN` go to `real_time_data/sub{S}/ses{N}/checkpoints/` (`config.getSessionCheckpointDir`); `get_next_version_path` is highest + 1, first file 001 (`python/main/Utils/some_functions.py`). New `--start_from session|base|subject` in `setup_args()` (`python/main_start.py`) through `resolve_start_checkpoint`.
-- **Docs and tests**: README section 4 rewritten; `python/tests/test_parallel_finetune.py` now 24 tests (was 10), covering scoring, gate matrix, streak, vote flag, swap wait, `--start_from`, numbering, `predictions.csv`, legacy path, failure rule, `trial_ids`, per-model weights.
+- **WRONG_CUT log line (Unity, `unity_noVR` only)**: [`TimeLogger.cs`](../unity_noVR/Assets/Script/FileProcess/TimeLogger.cs#L82) ([`LogType.WrongCut`](../unity_noVR/Assets/Script/FileProcess/TimeLogger.cs#L10), writes `Trial N WRONG_CUT: <ts>`), [`AutoSaber.cs`](../unity_noVR/Assets/Script/BeatSaber/Effect/AutoSaber.cs#L105) (log call before both `wrong_hit += 1; break;`, second at [line 115](../unity_noVR/Assets/Script/BeatSaber/Effect/AutoSaber.cs#L115)).
+- **Log parsing accepts WRONG_CUT**: [`UnityMarkerReader.py`](../python/main/Utils/UnityMarkerReader.py#L97), [`file_pointer_reader.py`](../python/main/Utils/file_pointer_reader.py#L78), [`data_process_np.py`](../python/main/EEG/data_process_np.py#L48), [`create_MInp.py`](../python/else/preprocessing/create_MInp.py#L65). Without this the line was dropped from the run log.
+- **Unity-based scoring**: [`trial_scoring.py` `score_block`](../python/main/Utils/trial_scoring.py#L83) now returns `(scores, per_trial)`. Vote time is the CUT / WRONG_CUT timestamp (fallback END minus 0.70 s); the broadcasting model gets Unity's result, the other model gets the replica vote at that time. `AT` on END lines is the vote time. `prediction_log_offset_s` 0.47 to 0.70 ([`config.py`](../python/main/Utils/config.py#L88), [`config.json`](../python/config.json)). Whole-trial vote no longer used online ([`window_vote`](../python/main/Utils/trial_scoring.py#L40) kept).
+- **Broadcasting model tracking**: [`global_value.py`](../python/main/Utils/global_value.py#L56) (`broadcast_model`, `trial_live`, [`reset_run_state`](../python/main/Utils/global_value.py#L65)), set in [`Game.reload_predictors`](../python/main/game_state.py#L234).
+- **Python-side trigger**: [`UnityMarkerReader.should_train_after`](../python/main/Utils/UnityMarkerReader.py#L147); every `trial_train_interval`-th END when `MODE` is known and (Adaptive or Calibration song); Unity's own calibration_start is ignored then; legacy behaviour when no `MODE`.
+- **Per-model finetune gate**: [`EEG_Train.py` `_gates`](../python/main/EEG/EEG_Train.py#L382) (at least one wrong trial in the block and run accuracy below `finetune_acc_threshold` 0.75; counters reset when `runCount` changes). Both models always add the block to their own buffer.
+- **ReplayBuffer split from training**: [`MI_train.py`](../python/main/EEG/MI_train.py) new [`ReplayBuffer`](../python/main/EEG/MI_train.py#L219); [`OnlineCalibrationTrainer.train(train_set, val_set)`](../python/main/EEG/MI_train.py#L298) trains only. Removed `global_value.replay_buffer` / `replay_buffer_val`; deleted `python/else/pretraining/phase2_calibration_sim.py`.
+- **Failure weighting**: `success_cut_count` (new key, 1; [`config.py`](../python/main/Utils/config.py#L101)) and WRONG_CUT in `data_process_np.py` / `create_MInp.py`; `trial_ids` stored in `data_*.pt` ([`game_state.py`](../python/main/game_state.py), [`EEGDataLoader.get_trial_ids_np`](../python/main/EEG/data_process_np.py#L155)) and kept aligned through `arrange_by_label`; the non-broadcasting model's failure flag is "its replica vote was wrong" ([`EEG_Train._failures_per_model`](../python/main/EEG/EEG_Train.py#L396)).
+- **Vote flag and swap**: [`trial_scoring`](../python/main/Utils/trial_scoring.py#L120) (`on_trial_start`, `on_trial_vote`, `on_trial_end`, [`vote_flag_on`](../python/main/Utils/trial_scoring.py#L139), [`wait_vote_flag_off`](../python/main/Utils/trial_scoring.py#L144)), new keys [`vote_offset_s`](../python/main/Utils/config.py#L110) (4.25), [`swap_guard_s`](../python/main/Utils/config.py#L111) (1.5); [`Game.swap_in_new_models`](../python/main/game_state.py#L243) waits for the flag (3 s timeout) before `reload_predictors`.
+- **ab_blocks.csv**: columns `ft_A, ft_B, ft_seconds, swap_time` appended (existing positions unchanged); [`EEGFineTunePipeline.record_swap`](../python/main/EEG/EEG_Train.py#L445) fills `swap_time`.
+- **predictions.csv**: [`trial_scoring.dump_predictions`](../python/main/Utils/trial_scoring.py#L154), written when a run ends (`go_to_lobby`).
+- **Checkpoints**: finetuned `cA_NNN` / `cB_NNN` go to `real_time_data/sub{S}/ses{N}/checkpoints/` ([`config.getSessionCheckpointDir`](../python/main/Utils/config.py#L152)); [`get_next_version_path`](../python/main/Utils/some_functions.py#L27) is highest + 1, first file 001. New [`--start_from session|base|subject`](../python/main_start.py#L68) in [`setup_args()`](../python/main_start.py#L61) through [`resolve_start_checkpoint`](../python/main/Utils/some_functions.py#L38).
+- **Docs and tests**: [README](../README.md) section 4 rewritten; [`test_parallel_finetune.py`](../python/tests/test_parallel_finetune.py) now 24 tests (was 10), covering scoring, gate matrix, streak, vote flag, swap wait, `--start_from`, numbering, `predictions.csv`, legacy path, failure rule, `trial_ids`, per-model weights.
 - **Replay check** on `real_time_data/sub01/ses1/run1` and `run2` logs: CUT counts 23 / 16 equal the live results from `score_block`.
 
 ## 2026-10-14 (first commit of this branch): earlier changes in this work
 
-- **`torch.load(..., weights_only=False)`** in the 6 calls in `python/main` that read `.pt` / checkpoint files with numpy arrays (needed with PyTorch 2.6 and later).
-- **`MODE` on START lines**: Unity writes `MODE: Adaptive|Static` on `Trial N START` (`unity_noVR/Assets/Script/FileProcess/TimeLogger.cs`); Python keeps it in `global_value.run_mode` and writes a `mode` column in `run{N}/ab_blocks.csv`.
+- **`torch.load(..., weights_only=False)`** in the 6 calls in [`python/main`](../python/main) that read `.pt` / checkpoint files with numpy arrays (needed with PyTorch 2.6 and later).
+- **`MODE` on START lines**: Unity writes `MODE: Adaptive|Static` on `Trial N START` ([`TimeLogger.cs`](../unity_noVR/Assets/Script/FileProcess/TimeLogger.cs#L80)); Python keeps it in [`global_value.run_mode`](../python/main/Utils/global_value.py#L49) and writes a `mode` column in `run{N}/ab_blocks.csv`.
 - **`--subject` / `--session`**: run folders are `real_time_data/sub{S}/ses{N}/run{k}`; run numbering continues in the same session after a Python restart.
 - **`--start_model`**: which model controls the game first when `--live_model auto`.
-- **`setup_args()`** in `python/main_start.py` holds all command line arguments.
+- **`setup_args()`** in [`main_start.py`](../python/main_start.py#L61) holds all command line arguments.
 - **README replay buffer numbers**: 384 windows per class, validation cap 153 per class (40%).

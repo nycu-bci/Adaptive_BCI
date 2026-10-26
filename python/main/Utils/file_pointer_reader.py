@@ -7,6 +7,7 @@ Author: Antigravity
 Date: 2026-02-26
 """
 import numpy as np
+import os
 import re
 import datetime
 import time
@@ -31,6 +32,10 @@ def readCsvFromPointer(path, channelIndex, linePointer=0):
     headerLines = 11  # CSV header 固定 11 行
 
     print(f"{config.TAGS.INFO.value} [DEBUG] readCsvFromPointer: path={path}, linePointer={linePointer}")
+
+    if not os.path.exists(path):  # CSV 在第一筆 sample 到達後才建立；整段都沒資料時檔案不存在
+        print(f"{config.TAGS.INFO.value} [DEBUG] readCsvFromPointer: 檔案尚未建立 (沒有收到任何 sample)")
+        return np.array([]), np.array([]).reshape(0, len(channelIndex)), linePointer
 
     with open(path, 'r', encoding='utf-8', errors='ignore') as f:
         # 跳過 header

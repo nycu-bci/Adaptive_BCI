@@ -14,7 +14,7 @@ Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_
 | H1 | High | Live-model switching is noisy | Python, switching |
 | H2 | High | Switching rule not yet tested with a real brain signal | Study |
 | H3 | High | Validation data is mostly training data | Python, training |
-| H4 | High | Training trials are cut about 1 s late, past the vote (added 2026-10-22) | Python, recording / data |
+| H4 | High | Training trials are cut about 1 s late, past the vote (added 2026-10-22; fixed in code 2026-10-27, old recordings still affected) | Python, recording / data |
 | M1 | Medium | Finetune is slower than a trial cycle | Python, training |
 | M2 | Medium | Training ignores the 0.25 s just before the vote | Python, data |
 | M3 | Medium | Replay buffers are empty after a Python restart | Python, training |
@@ -65,6 +65,9 @@ Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_
   - or validate on the next block before training on it.
 
 ### H4. Training trials are cut about 1 s late, past the vote (High, added 2026-10-22)
+- **Status (2026-10-27):** fixed for new recordings. The reader now connects first and writes `Record datetime` as the first sample's own Unix time (`fsample_ts`; see `CHANGELOG.md`). Still open:
+  - recordings made before the fix (including sub01 ses1) keep the offset. Correct them per run with the lag from `predictions.csv` (step 0a), and regenerate `data_*.pt` from the CSV if they are used for training;
+  - confirm with the real amplifier: on the first session after the fix, run the step 0a lag search; the best lag should be about 0 s.
 - **What:** the training cut of each trial (`data_*.pt`, every finetune of A and B) covers about START + 1 s to START + 5 s instead of START to START + 4 s.
 - **Why:**
   - `CygnusEEGReader.build_csv_file` writes `Record datetime = datetime.now()` when the file is created, before `read_eeg` connects to the LSL stream (`setup_lsl_inlet`, up to a 2 s timeout).
