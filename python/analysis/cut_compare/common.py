@@ -29,7 +29,7 @@ from main.Utils.trial_scoring import HISTORY_LENGTH  # noqa: E402
 from main.EEG.data_process_np import EEGDataLoader  # noqa: E402
 
 SESSION_DIR = os.path.join(PY_DIR, "main", "real_time_data", "sub01", "ses1")
-RESULTS_DIR = os.path.join(PY_DIR, "results", "cut_compare")
+RESULTS_DIR = os.path.join(ANALYSIS_DIR, "results", "cut_compare")
 CACHE_DIR = os.path.join(tempfile.gettempdir(), "cut_compare_cache")
 BASE_CKPT = {"A": os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "cA_000.pth"),
              "B": os.path.join(config.EEG_CHECKPOINT_MAIN_BASE_FILE, "cB_000.pth")}
@@ -183,6 +183,11 @@ class Run:
     def cut1(self, trial):
         """Online cut: [START, START + 4 s) = 2000 samples from the first sample at/after START (data_process_np)."""
         i0 = self.start_index(trial["start"])
+        return self.eeg[i0:i0 + SEG]
+
+    def cut3(self, trial, lag):
+        """Intended cut: the 2000 samples recorded from START on (wall clock, lag from step 0a applied)."""
+        i0 = self.start_index(trial["start"] - lag)
         return self.eeg[i0:i0 + SEG]
 
     def cut2_indices(self, trial, lag=0.0):

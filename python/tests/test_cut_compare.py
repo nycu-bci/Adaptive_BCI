@@ -114,6 +114,21 @@ def test_mcnemar_exact():
     assert S1.mcnemar(ok1, ok1)[2] == 1.0
 
 
+def test_cut3_starts_at_start_and_ends_before_the_vote():
+    run = synthetic_run()
+    lag = 0.987
+    for k in range(5):
+        start = run.rec_epoch + 10.0 + 7.3 * k
+        trial = {"start": start, "at": start + 4.25}
+        i0 = int(np.searchsorted(run.ts, start - run.rec_epoch - lag, side="left"))
+        seg = run.cut3(trial, lag)
+        assert len(seg) == C.SEG and np.array_equal(seg, run.eeg[i0:i0 + C.SEG])
+        first_wall = run.rec_epoch + lag + run.ts[i0]
+        last_wall = run.rec_epoch + lag + run.ts[i0 + C.SEG - 1]
+        assert start - 1e-6 <= first_wall < start + 1.0 / C.FS + 1e-6
+        assert last_wall < trial["at"]
+
+
 def test_cut1_equals_pt_x_data_on_real_trials():
     import glob
     import torch

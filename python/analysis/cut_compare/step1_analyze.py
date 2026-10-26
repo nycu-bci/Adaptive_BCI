@@ -30,6 +30,9 @@ from wald_sprt_explainer import INK, INK2, MUTED, GRID, AXIS, MODEL_COLOR, RULE_
 
 CUT_COLOR = {1: MUTED, 2: RULE_COLOR[2]}
 GROUPS = ["A", "B", "pooled"]
+CUT_NAMES = {1: "online as is (~1-5 s after START, = data_*.pt)", 2: "4 s before the vote (~0.25-4.25 s)", 3: "intended (0-4 s from START)"}
+CUT_SHORT = {1: "online", 2: "vote_end", 3: "intended"}
+LABEL = {1: "cut 1", 2: "cut 2"}  # set in main: the two compared cuts, in the slots 1 (baseline) and 2 (new)
 
 
 def mcnemar(ok1, ok2):
@@ -92,12 +95,19 @@ def main(argv=None):
     ap.add_argument("--out", default=C.RESULTS_DIR)
     ap.add_argument("--n_boot", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--pair", default="3,2", help="baseline,new cut ids (1 online as is, 2 4 s before the vote, 3 intended 0-4 s)")
     args = ap.parse_args(argv)
     rng = np.random.default_rng(args.seed)
-    out = args.out
-    df = pd.read_csv(os.path.join(out, "per_trial.csv"))
+    base_cut, new_cut = (int(x) for x in args.pair.split(","))
+    LABEL[1], LABEL[2] = CUT_SHORT[base_cut], CUT_SHORT[new_cut]
+    src = args.out
+    out = os.path.join(src, f"{CUT_SHORT[base_cut]}_vs_{CUT_SHORT[new_cut]}")
+    os.makedirs(out, exist_ok=True)
+    df = pd.read_csv(os.path.join(src, "per_trial.csv"))
+    df = df[df.cut.isin([base_cut, new_cut])].copy()
+    df["cut"] = df.cut.map({base_cut: 1, new_cut: 2})  # the rest of the script compares slot 1 (baseline) with slot 2 (new)
     df["run_n"] = df.run.str.replace("run", "").astype(int)
-    meta = json.load(open(os.path.join(out, "step1_meta.json"))) if os.path.exists(os.path.join(out, "step1_meta.json")) else {}
+    meta = json.load(open(os.path.join(src, "step1_meta.json"))) if os.path.exists(os.path.join(src, "step1_meta.json")) else {}
     n_trials = df[(df.model == "A") & (df.cut == 1) & (df.seed == df.seed.min())].shape[0]
     full = [s for s in sorted(df.seed.unique()) if all(len(df[(df.model == m) & (df.cut == c) & (df.seed == s)]) == n_trials for m in "AB" for c in (1, 2))]
     seeds = full
@@ -110,7 +120,8 @@ def main(argv=None):
         print(s)
         lines.append(s)
 
-    say("Cut comparison: cut 1 = first 4 s from START (file clock, = data_*.pt) vs cut 2 = the 4 s before the vote time AT")
+    say(f"Cut comparison: cut 1 = {LABEL[1]}: {CUT_NAMES[base_cut]}  vs  cut 2 = {LABEL[2]}: {CUT_NAMES[new_cut]}")
+    say("All spans are wall-clock time after START; the vote is at ~START + 4.25 s. Below, 'cut 1' / 'cut 2' always mean these two.")
     say(f"cut 2 alignment: {meta.get('cut2_align', '?')} (wall = lag from step 0a applied, so no EEG the predictor could not have had at AT; file = file clock as is)")
     say(f"lags used (s): {meta.get('lags', '?')}")
     say(f"design: leave-one-run-out over runs 1-7, {S} seeds {seeds}, {n} held-out trials per model and cut, epochs {meta.get('epochs', '?')}, "
@@ -212,11 +223,11 @@ def main(argv=None):
     say()
 
     say("== 6. Reference points (not part of the comparison) ==")
-    bp = os.path.join(out, "per_trial_base.csv")
+    bp = os.path.join(src, "per_trial_base.csv")
     if os.path.exists(bp):
         b = pd.read_csv(bp)
         for m in "AB":
-            x = b[(b.model == m) & (b.cut == 1)]
+            x = b[(b.model == m) & (b.cut == b.cut.min())]  # the base model's vote does not depend on the cut
             say(f"  base checkpoint {'cA_000' if m == 'A' else 'cB_000'} (no finetuning), same test windows: vote accuracy {x.vote_ok.mean():.4f}")
     v0 = os.path.join(C.RESULTS_DIR, "step0a_votes.csv")
     if os.path.exists(v0):
@@ -248,8 +259,8 @@ def fig_accuracy(ok, results, seeds, out):
     ax.axhline(0.5, color=AXIS, lw=0.8)
     ax.set_ylabel("Vote accuracy (held-out runs)")
     ax.set_title("g1a. Accuracy by cut; dots = seeds, bar = mean")
-    ax.scatter([], [], color=CUT_COLOR[1], label="cut 1: first 4 s")
-    ax.scatter([], [], color=CUT_COLOR[2], label="cut 2: 4 s before the vote")
+    ax.scatter([], [], color=CUT_COLOR[1], label=LABEL[1])
+    ax.scatter([], [], color=CUT_COLOR[2], label=LABEL[2])
     ax.legend(fontsize=8.5, loc="lower right")
     ax = axes[1]
     for i, g in enumerate(GROUPS):
@@ -259,9 +270,9 @@ def fig_accuracy(ok, results, seeds, out):
         ax.text(i + 0.3, 100 * r["ci2"][1] + 0.4, f"p={r['maj'][2]:.2f}", ha="center", fontsize=8, color=INK2)
     ax.axhline(0, color=INK, lw=0.9)
     ax.set_xticks(range(3), ["A", "B", "A + B"])
-    ax.set_ylabel("Cut 2 - cut 1 (percentage points)")
+    ax.set_ylabel(f"{LABEL[2]} − {LABEL[1]} (percentage points)")
     ax.set_title("g1b. Difference; dots = seeds, diamond = mean with 95% CI")
-    header(fig, "Does the cut matter? Unity-vote accuracy of models finetuned on cut 1 vs cut 2",
+    header(fig, f"Does the cut matter? Unity-vote accuracy of models trained on {LABEL[1]} vs {LABEL[2]}",
            f"Leave-one-run-out over runs 1-7, {len(seeds)} seeds, base checkpoints cA_000 / cB_000. CI: bootstrap over runs then trials. p: exact McNemar on the majority outcome over seeds.")
     fig.subplots_adjust(left=0.07, right=0.98, top=0.82, bottom=0.1, wspace=0.22)
     fig.savefig(os.path.join(out, "g1_accuracy_by_cut.png"), dpi=150)
@@ -280,9 +291,9 @@ def fig_per_run(per_run, runs, results, out):
         ax.errorbar(x + (k - 0.5) * w, d, yerr=[d - lo, hi - d], fmt="none", ecolor=INK, elinewidth=1, capsize=2.5)
     ax.axhline(0, color=INK, lw=0.9)
     ax.set_xticks(x, [f"run{r}" for r in runs])
-    ax.set_ylabel("Cut 2 - cut 1 (percentage points)")
+    ax.set_ylabel(f"{LABEL[2]} − {LABEL[1]} (percentage points)")
     ax.legend(fontsize=9)
-    header(fig, "Per held-out run: change in vote accuracy from cut 1 to cut 2",
+    header(fig, f"Per held-out run: change in vote accuracy from {LABEL[1]} to {LABEL[2]}",
            "Bar = mean over seeds; whiskers = range over the per-seed differences (the training noise a single seed carries).")
     fig.subplots_adjust(left=0.08, right=0.98, top=0.84, bottom=0.1)
     fig.savefig(os.path.join(out, "g2_per_run_difference.png"), dpi=150)
@@ -298,8 +309,8 @@ def fig_secondary(arr, out):
         ax.axvline(0.5, color=GRID, lw=0.8)
         ax.axhline(0.5, color=GRID, lw=0.8)
         ax.scatter([x.mean()], [y.mean()], s=70, color=INK, marker="D", zorder=4)
-        ax.set_xlabel("Vote margin, cut 1 (seed mean)")
-        ax.set_ylabel("Vote margin, cut 2 (seed mean)")
+        ax.set_xlabel(f"Vote margin, {LABEL[1]} (seed mean)")
+        ax.set_ylabel(f"Vote margin, {LABEL[2]} (seed mean)")
         ax.set_title(f"g3{'ab'['AB'.index(m)]}. Model {m}: margin per trial (diamond = mean)")
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
@@ -307,7 +318,7 @@ def fig_secondary(arr, out):
     for i, m in enumerate("AB"):
         for c, off in ((1, -0.18), (2, 0.18)):
             v = arr[(m, c, "window_acc")]
-            ax.bar(i + off, v.mean(), 0.32, color=CUT_COLOR[c], label=("cut 1" if c == 1 else "cut 2") if i == 0 else None)
+            ax.bar(i + off, v.mean(), 0.32, color=CUT_COLOR[c], label=LABEL[c] if i == 0 else None)
             ax.text(i + off, v.mean() + 0.005, f"{v.mean():.3f}", ha="center", fontsize=8.5)
     ax.axhline(0.5, color=AXIS, lw=0.9)
     ax.set_xticks([0, 1], ["A", "B"])

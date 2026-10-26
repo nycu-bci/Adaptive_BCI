@@ -11,6 +11,7 @@ in the last 100 before AT, per-run lag from step 0a. Secondary: window accuracy 
 
 Cut 1 = [START, START + 4 s) in file coordinates (= data_*.pt x_data). Cut 2 = the 2000 samples before the vote time AT, with the
 step-0a lag applied (--cut2_align wall, default: no EEG that the predictor could not have had at AT) or without it (file).
+Cut 3 = the 2000 samples recorded from START on (lag applied): the cut the code intended, and what it gives after the H4 fix.
 
 Outputs in --out: per_trial.csv (one row per trial, model, cut, seed; appended as it goes), per_trial_base.csv, step1_meta.json
 """
@@ -35,6 +36,7 @@ from torch.utils.data import TensorDataset
 
 FAIL_WEIGHT = 2.0
 SEEDS_DEFAULT = 5
+CUTS = (1, 2, 3)  # 1 online as is (file clock, = data_*.pt), 2 the 4 s before the vote, 3 intended START..START+4 s
 COLUMNS = ["run", "trial", "label", "model", "cut", "seed", "vote_ok", "margin", "window_acc", "trial_seq", "vote"]
 
 
@@ -42,6 +44,8 @@ def trial_cuts(run, cut, lags, align):
     """(n_trials, 32, 2000) raw EEG of every trial of the run for the chosen cut."""
     if cut == 1:
         segs = [run.cut1(t) for t in run.trials]
+    elif cut == 3:
+        segs = [run.cut3(t, lags[run.name]) for t in run.trials]
     else:
         lag = lags[run.name] if align == "wall" else 0.0
         segs = [run.cut2(t, lag) for t in run.trials]
@@ -150,7 +154,7 @@ def main(argv=None):
     print(f"loaded runs in {time.time() - t0:.0f} s; device {C.DEVICE}; cut2 alignment: {args.cut2_align}; lags {lags}", flush=True)
 
     t0 = time.time()
-    ds = {(r.name, cut, m): window_dataset(r, cut, m, lags, args.cut2_align, models[m][1]) for r in runs for cut in (1, 2) for m in "AB"}
+    ds = {(r.name, cut, m): window_dataset(r, cut, m, lags, args.cut2_align, models[m][1]) for r in runs for cut in CUTS for m in "AB"}
     print(f"built training windows in {time.time() - t0:.0f} s", flush=True)
 
     meta = {"cut2_align": args.cut2_align, "lags": lags, "seeds": args.seeds, "fail_weight": FAIL_WEIGHT, "epochs": C.config.adaption_epochs,
@@ -213,18 +217,18 @@ def main(argv=None):
     else:
         write(base_path, [COLUMNS])
 
-    n_total = args.seeds * 2 * 2 * len(runs)
+    n_total = args.seeds * len(CUTS) * 2 * len(runs)
     n_done = sum(1 for k in done if k[3] < args.seeds)
     t_run = time.time()
     for run in runs:
         for m in "AB":
-            todo = [(seed, cut) for seed in range(args.seeds) for cut in (1, 2) if done.get((run.name, m, cut, seed)) != len(run.trials)]
+            todo = [(seed, cut) for seed in range(args.seeds) for cut in CUTS if done.get((run.name, m, cut, seed)) != len(run.trials)]
             if not todo and (run.name, m) in base_done:
                 continue
             tw, counts = get_test(run, m)
             if (run.name, m) not in base_done:
                 model, _ = C.load_model(C.BASE_CKPT[m])
-                for cut in (1, 2):
+                for cut in CUTS:
                     votes, margins, wacc = evaluate(model, tw, counts, ds[(run.name, cut, m)], run)
                     write(base_path, rows_for(run, m, cut, -1, votes, margins, wacc))
             train_sets = {}

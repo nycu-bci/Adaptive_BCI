@@ -106,6 +106,7 @@ Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_
 
 ### M2. Training ignores the 0.25 s just before the vote (Medium)
 - **Note (2026-10-22):** the premise is wrong because of H4. In wall-clock time the training cut runs to about START + 5 s, past the vote. Fix H4 first, then revisit this.
+- **Tested (2026-10-27), offline on sub01 ses1:** leave-one-run-out, 5 seeds, scored by Unity's vote. Training on the 4 s ending at the vote is **not better** than the intended 0–4 s: −1.2 pp pooled (95% CI −2.7 to +0.3; A −1.7, B −0.7). The ses1 online cut (~1–5 s, H4) vs intended: intended +1.4 pp (CI −1.0 to +4.2). All differences are within training-seed noise (sd 1–2 pp). Keep the 0–4 s cut that the H4 fix gives. Output: `python/analysis/results/cut_compare/*/summary.txt`.
 - **What:** each trial is cut to its first 2000 samples (4 s at 500 Hz) for training (`python/main/EEG/data_process_np.py:99-100`). Unity votes at START + 4.24–4.26 s.
 - **Effect:**
   - The predictions that decide the vote come from windows that include the last 0.25 s, which the models never trained on.
