@@ -7,6 +7,7 @@ VR-BCI 系統全域設定模組 (System Configuration)
 import os
 import sys
 import json
+from datetime import datetime
 from enum import Enum
 from braindecode.models import ShallowFBCSPNet, EEGNetv4, EEGConformer, ATCNet
 from main.EEG.models import SCCNet
@@ -147,6 +148,13 @@ def getSessionDir():
     if subject and session:
         return os.path.join(__REALTIME_BASE_FILE, f"sub{subject}", f"ses{session}")
     return __REALTIME_BASE_FILE
+
+
+def getSessionLogPath():
+    """整個 Python 程序的 stdout log：sub{S}/ses{N}/session_log_<時間>.txt (和 run*/log_*.txt 的 Unity log 分開)"""
+    d = getSessionDir()
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"session_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt")
 
 
 def getSessionCheckpointDir():

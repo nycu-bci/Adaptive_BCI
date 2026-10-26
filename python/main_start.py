@@ -2,7 +2,6 @@
 import os
 import sys
 import argparse
-from datetime import datetime
 from functools import wraps
 import main.Utils.config as config
 import main.Utils.global_value as global_value
@@ -26,21 +25,19 @@ class Tee:
 
 
 def tee_log(log_file=None):
-    """裝飾器：將 print 輸出同時存檔與顯示"""
-    if log_file is None:
-        log_file = f"log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-
+    """裝飾器：將 print 輸出同時存檔與顯示；預設存到 sub{S}/ses{N}/session_log_<時間>.txt (呼叫時才決定路徑，需在 setup_args 之後)"""
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
             original_stdout = sys.stdout
-            with open(log_file, "w", encoding="utf-8") as f:
+            path = log_file or config.getSessionLogPath()
+            with open(path, "w", encoding="utf-8") as f:
                 sys.stdout = Tee(original_stdout, f)
                 try:
                     result = func(*args, **kwargs)
                 finally:
                     sys.stdout = original_stdout
-            print(f"✅ 輸出已保存到 {log_file}")
+            print(f"✅ 輸出已保存到 {path}")
             return result
 
         return wrapper
@@ -51,7 +48,7 @@ def tee_log(log_file=None):
 # ----------------------------
 # Main flow
 # ----------------------------
-@tee_log(f"log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt")
+@tee_log()
 def main_flow():
     # marker_outlet = LSL.setup_lsl_outlet(config.TO_UNITY_LSL_STREAM)  # to unity
     game = Game()
