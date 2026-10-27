@@ -306,7 +306,7 @@ class OnlineCalibrationTrainer(BraindecodeTrainer):
         self.model.train()
 
         online_loader = DataLoader(train_set, batch_size=self.batch_size, shuffle=True, generator=self.gen)
-        optimizer = optim.Adam(self.model.parameters(), lr=self.online_lr * 2.0)
+        optimizer = optim.Adam(self.model.parameters(), lr=self.online_lr)
 
         val_loader = None
         if self.use_val and val_set is not None and len(val_set) > 0:

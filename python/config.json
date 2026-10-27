@@ -42,7 +42,7 @@
   },
   "online_adaptation": {
     "batch_size": 8,
-    "learning_rate": 0.001,
+    "learning_rate": 0.002,
     "epochs": 4,
     "use_val": true,
     "switch_streak": 2,

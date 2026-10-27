@@ -430,7 +430,8 @@ class EEGFineTunePipeline:
         path = os.path.join(config.getRunDataDir(), "ab_blocks.csv")
         new_file = not os.path.exists(path)
         row = [self.block, max(scores["A"][1], scores["B"][1]), scores["A"][0], scores["B"][0],
-               self.streak, global_value.live_model, global_value.A_CHECKPOINT, global_value.B_CHECKPOINT,
+               self.streak, global_value.live_model,
+               os.path.basename(global_value.A_CHECKPOINT), os.path.basename(global_value.B_CHECKPOINT),
                "".join(failed), global_value.run_mode,
                int(bool(trained.get("A"))), int(bool(trained.get("B"))), f"{ft_seconds:.2f}", ""]
         with open(path, "a", encoding="utf-8", newline="") as f:

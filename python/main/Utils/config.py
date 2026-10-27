@@ -104,7 +104,7 @@ SUCCESS_CUT_COUNT = int(game_cfg.get("success_cut_count", 1))  # trial 成功所
 # --- 8. 線上自適應訓練參數 ---
 adapt_cfg = JSON_CONFIG.get("online_adaptation", {})
 adaption_batch_size = int(adapt_cfg.get("batch_size", 8))
-adaption_learning_rate = float(adapt_cfg.get("learning_rate", 1e-3))
+adaption_learning_rate = float(adapt_cfg.get("learning_rate", 2e-3))
 adaption_epochs = int(adapt_cfg.get("epochs", 4))
 adaption_use_val = bool(adapt_cfg.get("use_val", True))
 FINETUNE_ACC_THRESHOLD = float(adapt_cfg.get("finetune_acc_threshold", 0.75))  # 模型本 run 的 Unity 式正確率低於這個值，且本 block 有錯，才微調

@@ -154,6 +154,10 @@ class Run:
         self.name = f"run{run}"
         self.trials = parse_log(glob.glob(os.path.join(d, "log_*.txt"))[0])
         self.blocks = read_blocks(os.path.join(d, "ab_blocks.csv"))
+        for b in self.blocks:  # newer ab_blocks.csv store checkpoint names only (EEG_Train._log_block)
+            for key in ("ckpt_A", "ckpt_B"):
+                if b.get(key) and not os.path.isabs(b[key]):
+                    b[key] = os.path.join(session_dir, "checkpoints", b[key])
         self.preds = read_predictions(os.path.join(d, "predictions.csv"))
         self.rec_epoch = record_epoch(csv_path)
         self.data_files = sorted(glob.glob(os.path.join(d, "data_*.pt")))
