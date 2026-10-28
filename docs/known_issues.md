@@ -1,6 +1,6 @@
 # Known issues
 
-Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_ab_online_scoring_gating.md` on 2026-10-18. Add new issues here, and remove them when fixed (note the fix in `docs/CHANGELOG.md`).
+Issues of the A/B online system. Moved here from `docs/plan_ab_online_scoring_gating.md` on 2026-10-18. Add new issues to the summary and details; when one is fixed, move it to [Fixed issues](#fixed-issues) and note the fix in `docs/CHANGELOG.md`.
 
 **Severity**
 - **High**: can make the results or the study's conclusion wrong without any visible sign.
@@ -14,7 +14,6 @@ Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_
 | H1 | High | Live-model switching is noisy | Python, switching |
 | H2 | High | Switching rule not yet tested with a real brain signal | Study |
 | H3 | High | Validation data is mostly training data | Python, training |
-| H4 | High | Training trials are cut about 1 s late, past the vote (added 2026-10-22; fixed in code 2026-10-27, old recordings still affected) | Python, recording / data |
 | M1 | Medium | Finetune is slower than a trial cycle | Python, training |
 | M2 | Medium | Training ignores the 0.25 s just before the vote | Python, data |
 | M3 | Medium | Replay buffers are empty after a Python restart | Python, training |
@@ -63,31 +62,11 @@ Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_
 - **Fix ideas:**
   - hold out whole trials (not windows) for validation;
   - or validate on the next block before training on it.
-
-### H4. Training trials are cut about 1 s late, past the vote (High, added 2026-10-22)
-- **Status (2026-10-27):** fixed for new recordings. The reader now connects first and writes `Record datetime` as the first sample's own Unix time (`fsample_ts`; see `CHANGELOG.md`). Still open:
-  - recordings made before the fix (including sub01 ses1) keep the offset. Correct them per run with the lag from `predictions.csv` (step 0a), and regenerate `data_*.pt` from the CSV if they are used for training;
-  - confirm with the real amplifier: on the first session after the fix, run the step 0a lag search; the best lag should be about 0 s.
-- **What:** the training cut of each trial (`data_*.pt`, every finetune of A and B) covers about START + 1 s to START + 5 s instead of START to START + 4 s.
-- **Why:**
-  - `CygnusEEGReader.build_csv_file` writes `Record datetime = datetime.now()` when the file is created, before `read_eeg` connects to the LSL stream (`setup_lsl_inlet`, up to a 2 s timeout).
-  - Each row's `Timestamp` is `ts − first_ts_lsl`: 0 is the first sample received, not the file creation.
-  - `data_process_np._extract_record_epoch` and `file_pointer_reader.extractRecordEpoch` treat `Record datetime` as the time of row 0. So the trial cut `START − rec_epoch` lands on samples that arrived about 1 s after START.
-- **Evidence (sub01 ses1, 2026-10-15):**
-  - Re-predicting the EEG file offline matches the logged live predictions only when the file is shifted by +0.93 to +1.05 s (per run; run 7: 0.978 s). At 0 s, agreement is 0.60–0.65 (run 7); at the fitted offset, 97% (all runs: A 96.9%, B 96.8%).
-  - The offset is constant within each run (94–99% agreement for every checkpoint), so it's a start offset, not a growing backlog.
-  - The offline cut with the 0 s alignment equals `x_data` in `data_*.pt` exactly (12 trials, max difference 0.0).
-  - Scripts: `python/analysis/cut_compare/step0_reproduce.py`, output `python/results/cut_compare/step0a_summary.txt`.
-- **Effect:**
-  - About 0.75 s of every training trial is EEG after the vote (START + 4.25 s), when the subject sees the saber move. That feedback is correlated with the label whenever the vote is right.
-  - The first ~1 s of each trial is never trained on, though the logged predictions are already ~72% correct for windows ending at START.
-  - Training and live prediction see different parts of the trial. Live prediction is not shifted: it reads the live buffer, stamped with `time.time()`.
-  - Affects every session recorded with this code, and any offline analysis that cuts trials from the CSV with `Record datetime`. The base checkpoints may be affected too if they were trained on data recorded this way (unknown).
-  - Supersedes the premise of M2: training does not stop 0.25 s before the vote, it runs ~0.75 s past it.
-- **Fix ideas:**
-  - Record the wall-clock time of the first sample (`time.time()` when `first_ts_lsl` is set), or the offset `time.time() − local_clock()`, and use it as the time of row 0.
-  - Or write a wall-clock column per row.
-  - Existing recordings: the offset can be recovered per run from `predictions.csv` (as step 0a does); recordings without `predictions.csv` can't be corrected exactly.
+- **Tested (2026-10-28), offline (F1b, sub01 + sub05, 61 finetunes, 5 seeds, H4-correct cut):** both fix ideas did **worse** than the current training, measured as accuracy change vs the parent on the next 48 trials:
+  - V1, whole held-out trials, and the parent is kept if no epoch beats it: −1.9 pp vs current (95% CI −3.2 to −0.7). It kept the parent in 65% of retrains, so it blocked useful updates too.
+  - V2, validate on the next block before training on it, accept only if not worse: −1.0 pp vs current (CI −1.8 to −0.2).
+  - The early drop of A's chain on sub01 was mainly H4, not H3. Keep the current validation for now; the issue stays open because validation still gives no real guard.
+  - Output: `python/analysis/results/finetune_eval/f1b/summary.txt`.
 
 ### M1. Finetune is slower than a trial cycle (Medium)
 - **What:** a block's finetune (both models in parallel) takes longer than one trial (6 s).
@@ -192,3 +171,32 @@ Open issues of the A/B online system, not fixed yet. Moved here from `docs/plan_
   - Static runs can be compared only offline, from `predictions.csv` and the log.
   - The VR build runs on Python's older path. Without `MODE`, Python follows Unity's own block trigger. Without `WRONG_CUT`, a wrong trial is only known from its END line (vote time estimated as END − 0.70 s).
 - **Fix:** port the `unity_noVR` script changes to `unity/` when the VR setup is used again.
+
+## Fixed issues
+
+| ID | Severity | Issue | Fixed | Area |
+|---|---|---|---|---|
+| H4 | High | Training trials were cut about 1 s late, past the vote | 2026-10-27 (code), recordings before that still affected | Python, recording / data |
+
+### H4. Training trials were cut about 1 s late, past the vote (High, added 2026-10-22, fixed 2026-10-27)
+- **Fix (2026-10-27, commit `19e952e`):** the reader connects to LSL first and writes `Record datetime` as the first sample's own Unix time (`fsample_ts`; see `CHANGELOG.md`). Checked with an LSL loopback test (max error 0.57 ms; the old code was off by 961 ms).
+- **Still to do:**
+  - Confirm with the real amplifier: on the first session after the fix, run the step 0a lag search; the best lag should be about 0 s.
+  - Recordings made before the fix (sub01–sub05 ses1) keep the offset. Correct them per run with the lag from `predictions.csv` (step 0a), and regenerate `data_*.pt` from the CSV if they are used for training. Runs without `predictions.csv` can't be corrected exactly.
+- **What it was:** the training cut of each trial (`data_*.pt`, every finetune of A and B) covered about START + 1 s to START + 5 s instead of START to START + 4 s.
+- **Why:**
+  - `CygnusEEGReader.build_csv_file` wrote `Record datetime = datetime.now()` when the file was created, before `read_eeg` connected to the LSL stream (`setup_lsl_inlet`, up to a 2 s timeout).
+  - Each row's `Timestamp` is `ts − first_ts_lsl`: 0 is the first sample received, not the file creation.
+  - `data_process_np._extract_record_epoch` and `file_pointer_reader.extractRecordEpoch` treat `Record datetime` as the time of row 0. So the trial cut `START − rec_epoch` landed on samples that arrived about 1 s after START.
+- **Evidence (sub01 ses1, 2026-10-15):**
+  - Re-predicting the EEG file offline matches the logged live predictions only when the file is shifted by +0.93 to +1.05 s (per run; run 7: 0.978 s). At 0 s, agreement is 0.60–0.65 (run 7); at the fitted offset, 97% (all runs: A 96.9%, B 96.8%).
+  - The offset is constant within each run (94–99% agreement for every checkpoint), so it's a start offset, not a growing backlog.
+  - The offline cut with the 0 s alignment equals `x_data` in `data_*.pt` exactly (12 trials, max difference 0.0).
+  - Scripts: `python/analysis/cut_compare/step0_reproduce.py`, output `python/analysis/results/cut_compare/step0a_summary.txt`.
+- **Effect:**
+  - About 0.75 s of every training trial was EEG after the vote (START + 4.25 s), when the subject sees the saber move. That feedback is correlated with the label whenever the vote is right.
+  - The first ~1 s of each trial was never trained on, though the logged predictions are already ~72% correct for windows ending at START.
+  - Training and live prediction saw different parts of the trial. Live prediction was not shifted: it reads the live buffer, stamped with `time.time()`.
+  - Affects every session recorded before the fix, and any offline analysis that cuts those trials from the CSV with `Record datetime`. The base checkpoints may be affected too if they were trained on data recorded this way (unknown).
+  - Supersedes the premise of M2: training did not stop 0.25 s before the vote, it ran ~0.75 s past it.
+- **Measured cost (2026-10-28, F1b, sub01 + sub05, 61 finetunes, 5 seeds):** retraining each saved finetune on the correct cut instead of the late one gains +1.5 pp per update on the next 48 trials (95% CI +0.2 to +2.8; A +2.4, B +0.6). With the correct cut, a single finetune helps by +2.9 pp vs its parent (CI +1.6 to +4.3); the saved finetunes gave +1.4 pp (CI −0.1 to +3.1). The drop of A's early finetunes on sub01 (cA_004–006: 0.65–0.67 on run 7) is gone with the correct cut (0.73–0.75). Output: `python/analysis/results/finetune_eval/f1b/summary.txt`.

@@ -2,6 +2,25 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-10-28 (offline analysis: step 0b and F1b; docs)
+
+Plan: [`plan_finetune_evaluation.md`](plan_finetune_evaluation.md) ("Later: F1b and F2"). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_f1b.py` 15/15. No online code changed. Main set sub01 + sub05 (61 finetunes, 5 seeds each); the sub02–sub04 extension is partial and not reported.
+
+- **Step 0b, retraining check**: [`step0b_reproduce.py`](../python/analysis/finetune_eval/step0b_reproduce.py) rebuilds each model's replay buffer block by block from the original `data_*.pt` and retrains every saved finetune from its parent with the online settings ([`retrain_common.py`](../python/analysis/finetune_eval/retrain_common.py)). Pass: median vote agreement with the saved child 0.892 vs 0.879 between seeds (next 48 trials). Output `python/analysis/results/finetune_eval/f1b/step0b/`.
+- **F1b, finetunes on the H4-correct cut**: [`f1b_variants.py`](../python/analysis/finetune_eval/f1b_variants.py) retrains each finetune on trials re-cut with the run's measured lag, in three variants: V0 (online training as is), V1 (whole held-out trials, parent kept if no epoch beats it), V2 (validate on the next block, accept only if not worse). [`f1b_analyze.py`](../python/analysis/finetune_eval/f1b_analyze.py) and [`f1b_figures.py`](../python/analysis/finetune_eval/f1b_figures.py) write `python/analysis/results/finetune_eval/f1b/` (`summary.txt`, figures).
+- **Results** (child − parent on the next 48 trials, A+B): saved finetunes +1.4 pp (95% CI −0.1 to +3.1), V0 +2.9 pp (+1.6 to +4.3), V1 +1.0 pp, V2 +1.9 pp. H4 cost per update (V0 − saved) +1.5 pp (+0.2 to +2.8). V1 −1.9 pp and V2 −1.0 pp vs V0. Decision: keep the current training with the H4 fix; no validation change.
+- **Docs**: [`known_issues.md`](known_issues.md) gets a "Fixed issues" section; H4 moved there with the measured cost; H3 gets the F1b test result (stays open).
+
+## 2026-10-27 (later: learning rate, ab_blocks names, offline analyses F1 and cut comparison)
+
+Tests: `test_cut_compare.py` 9/9, `test_finetune_eval.py` 11/11 (VRBCIenv interpreter).
+
+- **Learning rate without the hidden ×2**: `online_adaptation.learning_rate` in [`config.json`](../python/config.json) 0.001 → 0.002, and [`OnlineCalibrationTrainer.train`](../python/main/EEG/MI_train.py) uses it as is (was `online_lr * 2.0`). Same effective rate as before. Fallback in [`config.py`](../python/main/Utils/config.py) 1e-3 → 2e-3.
+- **ab_blocks.csv checkpoint names**: [`EEGFineTunePipeline._log_block`](../python/main/EEG/EEG_Train.py) writes the checkpoint file name instead of the full path; [`cut_compare/common.py`](../python/analysis/cut_compare/common.py) `Run` resolves names in the session's `checkpoints/` folder.
+- **Three-cut comparison** ([`cut_compare/`](../python/analysis/cut_compare/)): online cut as recorded (~1–5 s, H4), intended 0–4 s, and 4 s ending at the vote, leave-one-run-out on sub01 ses1. Ending at the vote is −1.2 pp vs 0–4 s (CI −2.7 to +0.3): keep 0–4 s (M2 note in `known_issues.md`).
+- **F1 chain experiment and checkpoint × trial overview** ([`finetune_eval/`](../python/analysis/finetune_eval/)): `step0a_sessions.py` (lag search per run), `trial_table.py` (offline Unity vote of every checkpoint on every trial), `f1_analyze.py`, `f1_figures.py`. Each saved finetune vs its parent on later trials (next 48): sub01 A +0.1 pp, sub01 B +3.0 pp, sub05 B +2.3 pp. sub02–sub04 failed the 95% prediction-reproduction gate and are reported separately. Output `python/analysis/results/finetune_eval/`.
+- **Docs**: [`plan_finetune_evaluation.md`](plan_finetune_evaluation.md) rewritten (5 sessions, F1 + overview, F1b / F2 design); handoff note updated for the learning rate.
+
 ## 2026-10-27 (H4 fix: EEG file start time = first sample)
 
 Check: `python python/tests/test_eeg_reader_timing.py` 5/5. The end-to-end test runs the real reader against a local LSL stream (32 ch, 500 Hz, 50-sample chunks stamped 0.1 s before push): `Record datetime + Timestamp` matches each sample's true Unix time within 0.57 ms max over 1250 rows. The same test on the old code is off by 961 ms. All other test files pass (`test_parallel_finetune` 31/31, `test_session_log` 2/2, `test_cut_compare` 8/8, `test_errp_analysis` 11/11). Not yet checked with the real amplifier.
