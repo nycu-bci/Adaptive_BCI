@@ -4,6 +4,8 @@ Figures for F2 (inputs: f2/f2_per_decision.csv, f2/f2_pooled.csv; outputs in f2/
   f2_timeline.png         per session and model: effect of a finetune at every block in session order, fired (filled) vs skipped (open)
   f2_fired_vs_skipped.png per model: per-decision effects and the pooled effect (95% CI) of fired and skipped blocks
   f2_gate_inputs.png      effect vs the gate's inputs (errors in the block, run accuracy) and the parent's accuracy on the previous 24 trials
+  f2_paired.png           per block: accuracy if skipped (model kept) vs if finetuned, split by what the gate did
+  f2_accuracy_timeline.png per session and model: both accuracies at every block, with the blocks the gate fired on
 """
 import os
 import sys
@@ -138,6 +140,90 @@ def fig_gate_inputs(df, out):
     plt.close(fig)
 
 
+UP_C, DOWN_C, SAME_C = "#2a78d6", "#e34948", "#898781"
+MIN_DRAW_N = 24  # blocks near the session end have few test trials: not drawn one by one (still in the means)
+
+
+def fig_paired(df, out):
+    """Per decision: accuracy on the next 48 trials if the block is skipped (the model is kept = parent) and if it is finetuned (child)."""
+    fig, axes = plt.subplots(2, 2, figsize=(10.5, 9.6), sharey=True)
+    for ri, m in enumerate("AB"):
+        for ci, (fired, title) in enumerate(((1, "blocks the gate FIRED on"), (0, "blocks the gate SKIPPED"))):
+            ax = axes[ri, ci]
+            g = df[(df.model == m) & (df.fired == fired) & (df.all_n > 0)]
+            p, c, n = g.all_parent_acc.to_numpy(), g.all_child_acc.to_numpy(), g.all_n.to_numpy()
+            up, down = c > p, c < p
+            for pi, ci_, u, d, ni in zip(p, c, up, down, n):
+                if ni >= MIN_DRAW_N:
+                    ax.plot([0, 1], [pi, ci_], color=UP_C if u else DOWN_C if d else SAME_C, ls="-" if u or not d else "--", lw=0.9, alpha=0.4, zorder=2)
+            if len(g):
+                mp, mc = A.pooled(p, n), A.pooled(c, n)
+                ax.plot([0, 1], [mp, mc], color=INK, lw=2.6, marker="o", ms=8, zorder=4)
+                ax.text(-0.06, mp, f"{mp:.3f}", ha="right", va="center", fontsize=9.5, color=INK, fontweight="semibold")
+                ax.text(1.06, mc, f"{mc:.3f}", ha="left", va="center", fontsize=9.5, color=INK, fontweight="semibold")
+                ax.text(0.5, 0.995, f"{len(g)} blocks: {int(up.sum())} up, {int(down.sum())} down, {int((~up & ~down).sum())} same\n"
+                        f"mean change {mc - mp:+.3f}", transform=ax.transAxes, ha="center", va="top", fontsize=9, color=INK2)
+            else:
+                ax.text(0.5, 0.5, "no blocks", transform=ax.transAxes, ha="center", color=MUTED)
+            ax.set_xticks([0, 1])
+            ax.set_xticklabels(["if skipped\n(model kept)", "if finetuned"])
+            ax.set_xlim(-0.35, 1.35)
+            ax.set_ylim(0.3, 1.02)
+            ax.grid(axis="x", visible=False)
+            ax.set_title(f"model {m}: {title}", fontsize=10.5)
+            if ci == 0:
+                ax.set_ylabel("vote accuracy on the next 48 trials")
+    h = [plt.Line2D([], [], color=UP_C, lw=1.5), plt.Line2D([], [], color=DOWN_C, lw=1.5, ls="--"), plt.Line2D([], [], color=INK, lw=2.6, marker="o")]
+    fig.legend(h, ["finetune raises accuracy", "finetune lowers accuracy", "mean over blocks (trial-weighted)"], loc="lower center", ncol=3, fontsize=9,
+               bbox_to_anchor=(0.5, 0.005))
+    header(fig, "F2: accuracy after each block if it is skipped vs if it is finetuned",
+           "Each line is one block: left = the model as it was (what skipping gives), right = after a finetune (5-seed mean, H4-correct trials), both on the\n"
+           "same 48 trials after the block. Left column = what the gate's finetunes did; right column = what the skipped blocks would have gained or lost.\n"
+           f"Blocks with fewer than {MIN_DRAW_N} later trials (session end) are not drawn but count in the mean and the up/down counts.")
+    fig.subplots_adjust(left=0.09, right=0.97, top=0.83, bottom=0.1, hspace=0.3, wspace=0.12)
+    fig.savefig(os.path.join(out, "f2_paired.png"), dpi=140)
+    plt.close(fig)
+
+
+def fig_accuracy_timeline(df, out):
+    """Per session and model: accuracy on the next 48 trials if skipped (parent) and if finetuned (child) at every block; ticks = the gate fired."""
+    panels = [(s, m) for s in df.session.unique() for m in "AB" if len(df[(df.session == s) & (df.model == m)])]
+    ncol = 2
+    nrow = -(-len(panels) // ncol)
+    fig, axes = plt.subplots(nrow, ncol, figsize=(14, 3.1 * nrow + 1.6), squeeze=False)
+    for ax, (s, m) in zip(axes.flat, panels):
+        g = df[(df.session == s) & (df.model == m) & (df.all_n >= MIN_DRAW_N)].sort_values("d")
+        x, p, c = g.d.to_numpy(), g.all_parent_acc.to_numpy(), g.all_child_acc.to_numpy()
+        ax.fill_between(x, p, c, where=c >= p, color=UP_C, alpha=0.18, lw=0, interpolate=True)
+        ax.fill_between(x, p, c, where=c < p, color=DOWN_C, alpha=0.18, lw=0, interpolate=True)
+        ax.plot(x, p, color=INK, lw=1.6, label="if skipped (model kept)")
+        ax.plot(x, c, color=UP_C, lw=1.6, label="if finetuned")
+        f = g[g.fired == 1]
+        ax.plot(f.d, np.full(len(f), 0.33), "|", color=INK2, ms=9, mew=1.6, label="gate fired")
+        for r, h in g.groupby("run"):
+            if r != g.run.min():
+                ax.axvline(h.d.min() - 0.5, color=MUTED, lw=0.7, ls=":")
+            ax.text(h.d.mean(), 0.985, f"run {r}", ha="center", va="top", fontsize=7.5, color=MUTED)
+        ax.set_ylim(0.3, 1.0)
+        ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
+        ax.set_title(f"{s} {m}", fontsize=10)
+        ax.set_xlabel("block (session order)")
+        ax.set_ylabel("accuracy, next 48 trials")
+    for ax in list(axes.flat)[len(panels):]:
+        ax.set_axis_off()
+    h, l = axes[0, 0].get_legend_handles_labels()
+    figh = fig.get_size_inches()[1]
+    fig.legend(h, l, loc="lower center", ncol=3, fontsize=9, bbox_to_anchor=(0.5, 0.1 / figh))
+    fig.text(0.02, 1 - 0.2 / figh, "F2: accuracy over the session if each block is skipped vs finetuned", fontsize=12.5, fontweight="semibold", va="top")
+    fig.text(0.02, 1 - 0.55 / figh,
+           "Black = the model kept at that block; blue = the same model after a finetune there. Blue shading = finetuning would raise accuracy, red = lower it.\n"
+           "Ticks at the bottom = blocks where the gate fired. Each point is the accuracy on the 48 trials after its block, so neighbouring points share most trials.\n"
+           f"Blocks with fewer than {MIN_DRAW_N} later trials (the session end) are left out.", fontsize=9.2, color=INK2, va="top", linespacing=1.4)
+    fig.subplots_adjust(left=0.05, right=0.99, top=1 - 1.55 / figh, bottom=1.0 / figh, hspace=0.55, wspace=0.12)
+    fig.savefig(os.path.join(out, "f2_accuracy_timeline.png"), dpi=140)
+    plt.close(fig)
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser()
@@ -151,6 +237,8 @@ def main(argv=None):
     fig_timeline(df, out)
     fig_fired_vs_skipped(df, pool, out)
     fig_gate_inputs(df, out)
+    fig_paired(df, out)
+    fig_accuracy_timeline(df, out)
 
 
 if __name__ == "__main__":
