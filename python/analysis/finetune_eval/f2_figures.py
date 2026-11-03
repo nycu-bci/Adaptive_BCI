@@ -1,4 +1,4 @@
-# C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/analysis/finetune_eval/f2_figures.py
+# C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/analysis/finetune_eval/f2_figures.py [--name _sub02-05]
 """
 Figures for F2 (inputs: f2/f2_per_decision.csv, f2/f2_pooled.csv; outputs in f2/figures/):
   f2_timeline.png         per session and model: effect of a finetune at every block in session order, fired (filled) vs skipped (open)
@@ -138,14 +138,19 @@ def fig_gate_inputs(df, out):
     plt.close(fig)
 
 
-def main():
-    os.makedirs(OUT, exist_ok=True)
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--name", default="", help="suffix of f2_analyze's outputs; figures go to figures<name>/")
+    args = ap.parse_args(argv)
+    out = OUT + args.name
+    os.makedirs(out, exist_ok=True)
     style()
-    df = pd.read_csv(os.path.join(A.OUT, "f2_per_decision.csv"))
-    pool = pd.read_csv(os.path.join(A.OUT, "f2_pooled.csv"))
-    fig_timeline(df, OUT)
-    fig_fired_vs_skipped(df, pool, OUT)
-    fig_gate_inputs(df, OUT)
+    df = pd.read_csv(os.path.join(A.OUT, f"f2_per_decision{args.name}.csv"))
+    pool = pd.read_csv(os.path.join(A.OUT, f"f2_pooled{args.name}.csv"))
+    fig_timeline(df, out)
+    fig_fired_vs_skipped(df, pool, out)
+    fig_gate_inputs(df, out)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 # C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/analysis/finetune_eval/f2_analyze.py --subs sub01,sub05
+# other sessions: ... f2_analyze.py --subs sub02,sub03,sub04,sub05 --name _sub02-05
 """
 F2 analysis: how good is the current finetune gate? Inputs: results/finetune_eval/f2/decisions.csv and f2/raw/f2_*.csv (f2_counterfactual.py).
 
@@ -8,7 +9,7 @@ overlap, so CIs are too narrow; two sessions are not resampled).
 A: fired vs skipped (and the difference). B: effect vs the gate inputs (errors in the block, run accuracy) and the parent's accuracy on the 24
 trials up to the block. C: fired / skipped x help / hurt (seed-mean effect sign; strict = exact sign test of the seed-majority child vs the parent,
 p < 0.05). Live split: the model was LIVE= on the test trial.
-Outputs in results/finetune_eval/f2/: f2_per_decision.csv, f2_pooled.csv, summary.txt
+Outputs in results/finetune_eval/f2/: f2_per_decision.csv, f2_pooled.csv, summary.txt (with --name X: f2_per_decisionX.csv, ...)
 """
 import argparse
 import os
@@ -237,13 +238,14 @@ def report(df, subs):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--subs", default="sub01,sub05")
+    ap.add_argument("--name", default="", help="suffix of the output files, e.g. _sub02-05")
     args = ap.parse_args(argv)
     subs = args.subs.split(",")
     df = build(subs)
-    df.to_csv(os.path.join(OUT, "f2_per_decision.csv"), index=False)
+    df.to_csv(os.path.join(OUT, f"f2_per_decision{args.name}.csv"), index=False)
     lines, pool = report(df, subs)
-    pool.to_csv(os.path.join(OUT, "f2_pooled.csv"), index=False)
-    with open(os.path.join(OUT, "summary.txt"), "w", encoding="utf-8") as f:
+    pool.to_csv(os.path.join(OUT, f"f2_pooled{args.name}.csv"), index=False)
+    with open(os.path.join(OUT, f"summary{args.name}.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
 
