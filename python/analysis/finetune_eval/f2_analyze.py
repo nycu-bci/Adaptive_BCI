@@ -9,6 +9,8 @@ overlap, so CIs are too narrow; two sessions are not resampled).
 A: fired vs skipped (and the difference). B: effect vs the gate inputs (errors in the block, run accuracy) and the parent's accuracy on the 24
 trials up to the block. C: fired / skipped x help / hurt (seed-mean effect sign; strict = exact sign test of the seed-majority child vs the parent,
 p < 0.05). Live split: the model was LIVE= on the test trial.
+online_acc = accuracy on the same 48 trials of the checkpoint actually in use at each trial (the online chain, incl. later finetunes; offline
+vote from trial_checkpoint_all.csv.gz, on_chain rows).
 Outputs in results/finetune_eval/f2/: f2_per_decision.csv, f2_pooled.csv, summary.txt (with --name X: f2_per_decisionX.csv, ...)
 """
 import argparse
@@ -57,6 +59,8 @@ def sign_p(b, c):
 def build(subs):
     dec = pd.read_csv(os.path.join(OUT, "decisions.csv"))
     votes, meta = R.read_results(CF.RAW, "f2")
+    chain = pd.read_csv(os.path.join(F.OUT_DIR, "trial_checkpoint_all.csv.gz"))
+    chain = chain[chain.on_chain == 1]
     recs = []
     for sub in subs:
         sess = F.Session(sub, load_eeg=False)
@@ -64,6 +68,9 @@ def build(subs):
         for m in "AB":
             tag = F.live_tag(sess.live, m)
             vm = votes[(votes.session == sub) & (votes.model == m)]
+            ch = chain[(chain.session == sub) & (chain.model == m)]
+            online_ok = np.full(nT, np.nan)
+            online_ok[ch.trial_seq.to_numpy()] = ch.vote_ok.to_numpy(float)
             for _, d in dec[(dec.session == sub) & (dec.model == m)].iterrows():
                 if d.n_test == 0:
                     continue
@@ -84,6 +91,9 @@ def build(subs):
                 pp = pv[prev]
                 rec["parent_prev_n"] = int((~np.isnan(pp)).sum())
                 rec["parent_prev_acc"] = float(np.mean(pp[~np.isnan(pp)] == lab[prev][~np.isnan(pp)])) if rec["parent_prev_n"] else np.nan
+                oo = online_ok[test]
+                rec["online_n"] = int((~np.isnan(oo)).sum())
+                rec["online_acc"] = float(np.nanmean(oo)) if rec["online_n"] else np.nan
                 for sname, sel in (("all", np.ones(len(test), bool)), ("live", tag[test]), ("notlive", ~tag[test])):
                     j = test[sel]
                     e = decision_effect(lab[j], pv[j], M[:, j])

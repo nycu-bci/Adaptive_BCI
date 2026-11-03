@@ -141,6 +141,7 @@ def fig_gate_inputs(df, out):
 
 
 UP_C, DOWN_C, SAME_C = "#2a78d6", "#e34948", "#898781"
+ONLINE_C = "#eb6834"
 MIN_DRAW_N = 24  # blocks near the session end have few test trials: not drawn one by one (still in the means)
 
 
@@ -198,6 +199,8 @@ def fig_accuracy_timeline(df, out):
         ax.fill_between(x, p, c, where=c < p, color=DOWN_C, alpha=0.18, lw=0, interpolate=True)
         ax.plot(x, p, color=INK, lw=1.6, label="if skipped (model kept)")
         ax.plot(x, c, color=UP_C, lw=1.6, label="if finetuned")
+        if "online_acc" in g:
+            ax.plot(x, g.online_acc.to_numpy(), color=ONLINE_C, lw=1.4, ls=(0, (4, 2)), label="online (model actually in use)")
         f = g[g.fired == 1]
         ax.plot(f.d, np.full(len(f), 0.33), "|", color=INK2, ms=9, mew=1.6, label="gate fired")
         for r, h in g.groupby("run"):
@@ -213,13 +216,14 @@ def fig_accuracy_timeline(df, out):
         ax.set_axis_off()
     h, l = axes[0, 0].get_legend_handles_labels()
     figh = fig.get_size_inches()[1]
-    fig.legend(h, l, loc="lower center", ncol=3, fontsize=9, bbox_to_anchor=(0.5, 0.1 / figh))
+    fig.legend(h, l, loc="lower center", ncol=4, fontsize=9, bbox_to_anchor=(0.5, 0.1 / figh))
     fig.text(0.02, 1 - 0.2 / figh, "F2: accuracy over the session if each block is skipped vs finetuned", fontsize=12.5, fontweight="semibold", va="top")
     fig.text(0.02, 1 - 0.55 / figh,
            "Black = the model kept at that block; blue = the same model after a finetune there. Blue shading = finetuning would raise accuracy, red = lower it.\n"
+           "Orange dashed = online: the checkpoint actually in use at each of those trials (includes the gate's later finetunes, trained on the ~1 s late cut).\n"
            "Ticks at the bottom = blocks where the gate fired. Each point is the accuracy on the 48 trials after its block, so neighbouring points share most trials.\n"
            f"Blocks with fewer than {MIN_DRAW_N} later trials (the session end) are left out.", fontsize=9.2, color=INK2, va="top", linespacing=1.4)
-    fig.subplots_adjust(left=0.05, right=0.99, top=1 - 1.55 / figh, bottom=1.0 / figh, hspace=0.55, wspace=0.12)
+    fig.subplots_adjust(left=0.05, right=0.99, top=1 - 1.75 / figh, bottom=1.0 / figh, hspace=0.55, wspace=0.12)
     fig.savefig(os.path.join(out, "f2_accuracy_timeline.png"), dpi=140)
     plt.close(fig)
 
