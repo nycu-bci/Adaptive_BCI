@@ -76,10 +76,19 @@ Secondary: the vote margin (weighted share of predictions that are right).
 - Compare on the same later trials: child′ vs parent (does a finetune help with correct data?) and child′ vs the saved child (what H4 cost per update).
 - Each finetune is retrained on its own from the parent that actually existed; the chain is not rebuilt.
 
-**F2, is the gate right?**
-- For every block, fired or not: counterfactual finetune from the model that existed then and the buffer as it was (5 seeds); effect = child − parent on the next 48 trials; "would help" = gain above the seed noise.
-- 2 × 2 table: gate fired / not × would help / not; and whether the gate's inputs (errors in the block, run accuracy < 0.75) predict the effect.
-- Each block's decision is judged with the history that actually happened (the buffer grows the same either way). Run on the corrected cut (F1b machinery) for the version that matters after the H4 fix.
+**F2, how good is the current gate?** (approved 2026-11-03; goal: the current gate's performance only. Comparing other gates, including an SPRT gate, is a separate experiment that uses F2's per-block table.)
+- Gate under test (`EEG_Train._gates`): fire if the block has ≥ 1 wrong trial and the run accuracy including the block is < 0.75 (live model: Unity's result; other model: Python's replica vote; counters reset per run).
+- Decision points: every block of every model, fired or not. sub01 85 blocks per model (A fired 31, B 20), sub05 run 1 12 blocks (A 0, B 10): 194 decisions; blocks with no later trials are dropped.
+- Counterfactual per decision: parent = the checkpoint the model had at the end of the block (before any finetune); buffer = the model's replay buffer after adding the block, rebuilt from the H4-correct trials (F1b corrected copies, online FIFO / validation / failure flags); child = V0 finetune of the parent (online settings), 5 seeds (seed 0 replays the online generator, as F1b). Fired blocks are retrained too, so all decisions use one code path; their seeds equal F1b V0 (check: same votes on shared trials).
+- Effect = child − parent vote accuracy on the 48 trials after the block's last trial (may span runs; fewer at the session end), 5 seeds averaged. Same window rule for fired and skipped blocks.
+- Analysis:
+  - A (primary): mean effect of fired vs skipped blocks and the difference, 95% CI (bootstrap over decisions; consecutive windows overlap, so CIs are too narrow), per model and pooled.
+  - B: effect vs the gate's inputs (errors in the block, run accuracy at the decision) and vs the parent's accuracy on the previous 24 trials (binned means, Spearman, slope with CI).
+  - C: 2 × 2 descriptive table, fired / skipped × help / hurt (seed-mean effect > 0 / < 0, and the stricter count with an exact sign test p < 0.05 per decision).
+  - Live / not-live split as in F1. The sub01 calibration block (48 trials, both fired) is reported separately and pooled.
+- Checks: the gate recomputed from `ab_blocks.csv` (correct_A/B, n_trials, run resets) reproduces `ft_A` / `ft_B` for every block; fired-block children match F1b V0.
+- Limits: each decision judged with the history that actually happened (one step, not a policy); parents are the saved (late-cut) checkpoints; one test window has ~6 pp noise per decision, so group means carry the answer; 2 sessions.
+- Outputs: `python/analysis/finetune_eval/f2_counterfactual.py`, `f2_analyze.py`, `f2_figures.py`; results in `python/analysis/results/finetune_eval/f2/`.
 
 ## Limits to state in the report
 - **Few sessions, one each per subject; H4-era data.** Exploratory. Results describe the system as it ran with the ~1 s late training cut.

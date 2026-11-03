@@ -2,6 +2,14 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-11-03 (offline analysis: F2, how good is the current finetune gate)
+
+Plan: [`plan_finetune_evaluation.md`](plan_finetune_evaluation.md) (F2). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_f2.py` 7/7. No online code changed.
+
+- **Counterfactuals**: [`f2_counterfactual.py`](../python/analysis/finetune_eval/f2_counterfactual.py) retrains a V0 finetune (H4-correct trials, 5 seeds) at every block of every model, fired or not, from the checkpoint the model had then; 192 decisions on sub01 + sub05. The gate recomputed from `ab_blocks.csv` matches the logged decision on all 194 blocks; fired-block children equal F1b V0 (1 differing vote of 14,095).
+- **Analysis and figures**: [`f2_analyze.py`](../python/analysis/finetune_eval/f2_analyze.py), [`f2_figures.py`](../python/analysis/finetune_eval/f2_figures.py); output `python/analysis/results/finetune_eval/f2/`.
+- **Result** (child − parent on the next 48 trials, A+B): fired blocks +2.8 pp (95% CI +1.4 to +4.2), skipped blocks +0.9 pp (−0.3 to +2.0), difference +1.9 pp (−0.0 to +3.8). The gate's direction is right but it separates weakly: it fires on 42 of the 112 blocks where a finetune would have helped. The parent's accuracy on the previous 24 trials predicts the effect better than the gate's inputs (Spearman −0.24, p 0.001).
+
 ## 2026-10-28 (offline analysis: step 0b and F1b; docs)
 
 Plan: [`plan_finetune_evaluation.md`](plan_finetune_evaluation.md) ("Later: F1b and F2"). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_f1b.py` 15/15. No online code changed. Main set sub01 + sub05 (61 finetunes, 5 seeds each); the sub02–sub04 extension is partial and not reported.
