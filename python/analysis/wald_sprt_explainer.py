@@ -1,4 +1,4 @@
-# C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/analysis/wald_sprt_explainer.py --session python/main/real_time_data/sub01/ses1 --out python/results/wald_sprt
+# C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/analysis/wald_sprt_explainer.py --session python/main/real_time_data/sub01/ses1 --out python/analysis/results/wald_sprt
 """
 Figures that explain the Wald SPRT live-model switching rule (known issue H1), using a recorded session.
 
@@ -210,9 +210,11 @@ def fig_scoring(sprt, out):
     ax2.plot(x, s[:hit + 1], "-", color=MODEL_COLOR["B"], lw=1.5)
     for xi, a, b in zip(x[1:], s[:hit], s[1:hit + 1]):
         ax2.plot(xi, b, "o", color=MODEL_COLOR["B"] if b > a else MODEL_COLOR["A"], ms=6, mec=SURFACE, mew=1.5, zorder=4)
+    '''
     ax2.annotate(f"switch after {hit} disagreements\n({sum(seq[:hit])} wins, {hit - sum(seq[:hit])} losses)",
                  (hit, s[hit]), xytext=(hit - 4.5, -0.9), fontsize=9,
                  arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.8))
+    '''
     ax2.set_xticks(range(0, hit + 2, 2))
     ax2.set_xlabel("Disagreements seen (made-up example)")
     ax2.set_ylabel("Running score")
@@ -390,7 +392,7 @@ def fig_simulation(d, rules, observed, out):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--session", default=os.path.join(PY_DIR, "main", "real_time_data", "sub01", "ses1"))
-    ap.add_argument("--out", default=os.path.join(PY_DIR, "results", "wald_sprt"))
+    ap.add_argument("--out", default=os.path.join(PY_DIR, "analysis", "results", "wald_sprt"))
     ap.add_argument("--p1", type=float, default=0.7)
     ap.add_argument("--alpha", type=float, default=0.05)
     ap.add_argument("--beta", type=float, default=0.2)
