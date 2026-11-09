@@ -14,6 +14,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "analysis", "finetune_eval"))
 import f2_counterfactual as CF
 import f2_analyze as A
+import f2_inuse as I
 R, F = CF.R, CF.F
 
 
@@ -101,6 +102,24 @@ def test_pooling_and_sign_test():
     rng = np.random.default_rng(0)
     lo, hi = A.boot_diff_ci([0.1] * 5, [48] * 5, [0.0] * 5, [48] * 5, rng)
     assert np.isclose(lo, 0.1) and np.isclose(hi, 0.1)
+
+
+def test_inuse_window_runs_to_the_next_fired_block():
+    last, fired = np.array([3, 7, 11, 15]), np.array([1, 0, 1, 0])  # fire at block 1, skip 2, fire 3, skip 4
+    assert list(I.inuse_seqs(last, fired, 0, 20)) == list(range(4, 12))  # blocks 2 and 3
+    assert list(I.inuse_seqs(last, fired, 1, 20)) == list(range(8, 12))  # block 3
+    assert list(I.inuse_seqs(last, fired, 2, 20)) == list(range(12, 20))  # no later fire: to the session end
+    assert list(I.inuse_seqs(last, fired, 3, 20)) == list(range(16, 20))
+    assert list(I.inuse_seqs(np.array([3, 103]), np.array([0, 1]), 0, 200)) == list(range(4, 52))  # capped at 48
+    assert len(I.inuse_seqs(last, fired, 3, 16)) == 0
+
+
+def test_direction_needs_size_and_seed_agreement():
+    assert I.direction(1.0, [0.25, 0.25, 0.25, 0.25, -0.25]) == 1
+    assert I.direction(0.8, [0.25] * 5) == 0  # under 1 trial
+    assert I.direction(1.0, [0.25, 0.25, 0.25, -0.25, -0.25]) == 0  # only 3 seeds agree
+    assert I.direction(-2.0, [-0.5, -0.5, -0.5, -0.5, 0.0]) == -1
+    assert I.LABELS[1][-1] == "wrong fire" and I.LABELS[0][1] == "missed fire"
 
 
 def real_session(sub):

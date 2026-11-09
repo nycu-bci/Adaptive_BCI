@@ -56,12 +56,13 @@ def sign_p(b, c):
     return 1.0 if b + c == 0 else float(stats.binomtest(int(c), int(b + c), 0.5).pvalue)
 
 
-def build(subs):
+def decision_votes(subs):
+    """Per decision with test trials and all seeds: (d row, labels, live tag, parent votes (nT,), child votes (seeds, nT), online vote_ok (nT,));
+    nan = not scored."""
     dec = pd.read_csv(os.path.join(OUT, "decisions.csv"))
     votes, meta = R.read_results(CF.RAW, "f2")
     chain = pd.read_csv(os.path.join(F.OUT_DIR, "trial_checkpoint_all.csv.gz"))
     chain = chain[chain.on_chain == 1]
-    recs = []
     for sub in subs:
         sess = F.Session(sub, load_eeg=False)
         nT, lab = len(sess.trials), sess.labels.astype(float)
@@ -86,24 +87,30 @@ def build(subs):
                 for si, s in enumerate(seeds):
                     x = gc[gc.seed == s]
                     M[si, x.seq.to_numpy()] = x.vote.to_numpy()
-                test, prev = CF.test_seqs(int(d.last_seq), nT), CF.prev_seqs(int(d.last_seq))
-                rec = d.to_dict()
-                pp = pv[prev]
-                rec["parent_prev_n"] = int((~np.isnan(pp)).sum())
-                rec["parent_prev_acc"] = float(np.mean(pp[~np.isnan(pp)] == lab[prev][~np.isnan(pp)])) if rec["parent_prev_n"] else np.nan
-                oo = online_ok[test]
-                rec["online_n"] = int((~np.isnan(oo)).sum())
-                rec["online_acc"] = float(np.nanmean(oo)) if rec["online_n"] else np.nan
-                for sname, sel in (("all", np.ones(len(test), bool)), ("live", tag[test]), ("notlive", ~tag[test])):
-                    j = test[sel]
-                    e = decision_effect(lab[j], pv[j], M[:, j])
-                    pre = f"{sname}_"
-                    rec.update({pre + "n": e["n"], pre + "parent_acc": e["parent_acc"], pre + "child_acc": e["child_acc"], pre + "effect": e["effect"],
-                                pre + "b": e["b"], pre + "c": e["c"]})
-                    for si, v in enumerate(e["seed_effects"]):
-                        rec[f"{pre}effect_s{si}"] = v
-                rec["p_sign"] = sign_p(rec["all_b"], rec["all_c"])
-                recs.append(rec)
+                yield d, lab, tag, pv, M, online_ok
+
+
+def build(subs):
+    recs = []
+    for d, lab, tag, pv, M, online_ok in decision_votes(subs):
+        test, prev = CF.test_seqs(int(d.last_seq), len(lab)), CF.prev_seqs(int(d.last_seq))
+        rec = d.to_dict()
+        pp = pv[prev]
+        rec["parent_prev_n"] = int((~np.isnan(pp)).sum())
+        rec["parent_prev_acc"] = float(np.mean(pp[~np.isnan(pp)] == lab[prev][~np.isnan(pp)])) if rec["parent_prev_n"] else np.nan
+        oo = online_ok[test]
+        rec["online_n"] = int((~np.isnan(oo)).sum())
+        rec["online_acc"] = float(np.nanmean(oo)) if rec["online_n"] else np.nan
+        for sname, sel in (("all", np.ones(len(test), bool)), ("live", tag[test]), ("notlive", ~tag[test])):
+            j = test[sel]
+            e = decision_effect(lab[j], pv[j], M[:, j])
+            pre = f"{sname}_"
+            rec.update({pre + "n": e["n"], pre + "parent_acc": e["parent_acc"], pre + "child_acc": e["child_acc"], pre + "effect": e["effect"],
+                        pre + "b": e["b"], pre + "c": e["c"]})
+            for si, v in enumerate(e["seed_effects"]):
+                rec[f"{pre}effect_s{si}"] = v
+        rec["p_sign"] = sign_p(rec["all_b"], rec["all_c"])
+        recs.append(rec)
     return pd.DataFrame(recs)
 
 
