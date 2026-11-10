@@ -6,6 +6,8 @@ Figures for F2 (inputs: f2/f2_per_decision.csv, f2/f2_pooled.csv; outputs in f2/
   f2_gate_inputs.png      effect vs the gate's inputs (errors in the block, run accuracy) and the parent's accuracy on the previous 24 trials
   f2_paired.png           per block: accuracy if skipped (model kept) vs if finetuned, split by what the gate did
   f2_accuracy_timeline.png per session and model: both accuracies at every block, with the blocks the gate fired on
+  f2_inuse_paired.png     (f2_inuse.py) keep vs finetune on the trials each choice is in use, per session x model: wrong / missed fires
+  f2_inuse_gained.png     (f2_inuse.py) running total of trials gained at fired and at skipped blocks
 """
 import os
 import sys
@@ -228,6 +230,112 @@ def fig_accuracy_timeline(df, out):
     plt.close(fig)
 
 
+def spread(ys, gap=0.022):
+    """Label heights pushed apart so neighbouring labels do not collide (order kept)."""
+    order = np.argsort(ys)
+    out = np.array(ys, float)
+    for a, b in zip(order[:-1], order[1:]):
+        out[b] = max(out[b], out[a] + gap)
+    return out
+
+
+def fig_inuse_paired(df, out):
+    """In-use windows: per session x model, pooled accuracy if the model is kept vs if finetuned; fired / skipped blocks, both window versions."""
+    import f2_inuse as I
+    units = [(s, m) for s in df.session.unique() for m in "AB"]
+    fig, axes = plt.subplots(2, 2, figsize=(11.5, 10.4), sharey=True)
+    for ri, (pre, vname) in enumerate(I.VERSIONS):
+        for ci, (fired, title, bad, badname) in enumerate(((1, "blocks the gate FIRED on", -1, "wrong fires"),
+                                                           (0, "blocks the gate SKIPPED", 1, "missed fires"))):
+            ax = axes[ri, ci]
+            g = df[(df.fired == fired) & (df[pre + "n"] > 0)]
+            ends, labs = [], []
+            for s, m in units:
+                h = g[(g.session == s) & (g.model == m)]
+                if h.empty:
+                    continue
+                n = h[pre + "n"]
+                k, f = A.pooled(h[pre + "keep_acc"], n), A.pooled(h[pre + "ft_acc"], n)
+                up, down = f > k, f < k
+                ax.plot([0, 1], [k, f], color=UP_C if up else DOWN_C if down else SAME_C, ls="--" if down else "-", lw=1.6, marker="o", ms=4, zorder=3)
+                ends.append(f)
+                labs.append(f"{s} {m} ({len(h)}: {int((h[pre + 'direction'] == bad).sum())} {badname.split()[0]})")
+            for y, t in zip(spread(ends), [labs[i] for i in range(len(labs))]):
+                ax.text(1.05, y, t, va="center", fontsize=7.6, color=INK2)
+            if len(g):
+                n = g[pre + "n"]
+                mk, mf = A.pooled(g[pre + "keep_acc"], n), A.pooled(g[pre + "ft_acc"], n)
+                ax.plot([0, 1], [mk, mf], color=INK, lw=2.8, marker="D", ms=7, zorder=4)
+                ax.text(-0.06, mk, f"{mk:.3f}", ha="right", va="center", fontsize=9.5, color=INK, fontweight="semibold")
+                nb = int((g[pre + "direction"] == bad).sum())
+                ax.text(0.5, 0.995, f"all: {len(g)} blocks, {int(n.sum())} trials, change {mf - mk:+.3f}\n{badname}: {nb}/{len(g)}",
+                        transform=ax.transAxes, ha="center", va="top", fontsize=9, color=INK2)
+            ax.set_xticks([0, 1])
+            ax.set_xticklabels(["keep the\nold model", "finetune\nat the block"])
+            ax.set_xlim(-0.3, 1.9)
+            ax.set_ylim(0.35, 1.02)
+            ax.grid(axis="x", visible=False)
+            ax.set_title(f"{title}: {vname}", fontsize=10)
+            if ci == 0:
+                ax.set_ylabel("vote accuracy over the trials the choice is in use")
+    h = [plt.Line2D([], [], color=UP_C, lw=1.6, marker="o", ms=4), plt.Line2D([], [], color=DOWN_C, lw=1.6, ls="--", marker="o", ms=4),
+         plt.Line2D([], [], color=INK, lw=2.8, marker="D")]
+    fig.legend(h, ["one session x model: finetune better", "one session x model: keep better", "all, pooled (trial-weighted)"], loc="lower center",
+               ncol=3, fontsize=9, bbox_to_anchor=(0.5, 0.005))
+    header(fig, "F2: wrong fires and missed fires, judged on the trials each choice is in use",
+           "Each block is scored from the next block to the end of the next block the gate fired on (or the session end; at most 48 trials).\n"
+           "Left: blue = the gate's fire helped; a red line or a fired block counted as 'wrong' = keeping the old model was better. Right: blue = a fire was missed.\n"
+           "Bottom row drops the window's last block when it is the next fire (chosen for the live model's errors). Labels: blocks, clear errors (>= 1 trial, >= 4/5 seeds).")
+    fig.subplots_adjust(left=0.08, right=0.98, top=0.85, bottom=0.08, hspace=0.3, wspace=0.08)
+    fig.savefig(os.path.join(out, "f2_inuse_paired.png"), dpi=140)
+    plt.close(fig)
+
+
+def fig_inuse_gained(df, out):
+    """In-use windows: running total over the session of (finetuned - kept) correct trials, at fired and at skipped blocks."""
+    import f2_inuse as I
+    panels = [(s, m) for s in df.session.unique() for m in "AB" if len(df[(df.session == s) & (df.model == m)])]
+    ncol = 2
+    nrow = -(-len(panels) // ncol)
+    fig, axes = plt.subplots(nrow, ncol, figsize=(14, 3.0 * nrow + 1.8), squeeze=False)
+    for ax, (s, m) in zip(axes.flat, panels):
+        g = df[(df.session == s) & (df.model == m)].sort_values("d")
+        ax.axhline(0, color=INK, lw=0.8)
+        for fired, col, name in ((1, FIRED_C, "fired blocks: what the gate's fires gained"), (0, SKIP_C, "skipped blocks: what a fire would have gained")):
+            for pre, vname in I.VERSIONS:
+                h = g[(g.fired == fired) & (g[pre + "n"] > 0)]
+                if h.empty:
+                    continue
+                ax.step(np.r_[g.d.min() - 1, h.d], np.r_[0, h[pre + "effect_trials"].cumsum()], where="post", color=col, lw=1.6,
+                        ls="-" if pre == "" else (0, (4, 2)), label=f"{name} ({vname})")
+        for r, h in g.groupby("run"):
+            if r != g.run.min():
+                ax.axvline(h.d.min() - 0.5, color=MUTED, lw=0.7, ls=":")
+        ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
+        ax.set_title(f"{s} {m}", fontsize=10)
+        ax.set_xlabel("block (session order)")
+        ax.set_ylabel("trials gained (running total)")
+    for ax in list(axes.flat)[len(panels):]:
+        ax.set_axis_off()
+    hs, ls = [], []
+    for ax in axes.flat:
+        for hh, ll in zip(*ax.get_legend_handles_labels()):
+            if ll not in ls:
+                hs.append(hh)
+                ls.append(ll)
+    figh = fig.get_size_inches()[1]
+    fig.legend(hs, ls, loc="lower center", ncol=2, fontsize=8.5, bbox_to_anchor=(0.5, 0.05 / figh))
+    fig.text(0.02, 1 - 0.2 / figh, "F2: trials gained by finetuning (finetuned - kept correct trials), added up over the session", fontsize=12.5,
+             fontweight="semibold", va="top")
+    fig.text(0.02, 1 - 0.55 / figh,
+             "Green rising = the gate's fires paid off; green falling = wrong fires. Purple rising = fires the gate missed; purple falling = skips that were right.\n"
+             "Solid = full in-use window; dashed = without the window's last block when it is the next fire. Skipped windows overlap, so purple double-counts trials.",
+             fontsize=9.2, color=INK2, va="top", linespacing=1.4)
+    fig.subplots_adjust(left=0.06, right=0.99, top=1 - 1.25 / figh, bottom=1.25 / figh, hspace=0.6, wspace=0.15)
+    fig.savefig(os.path.join(out, "f2_inuse_gained.png"), dpi=140)
+    plt.close(fig)
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser()
@@ -243,6 +351,11 @@ def main(argv=None):
     fig_gate_inputs(df, out)
     fig_paired(df, out)
     fig_accuracy_timeline(df, out)
+    inuse = os.path.join(A.OUT, f"inuse_per_decision{args.name}.csv")
+    if os.path.exists(inuse):
+        iu = pd.read_csv(inuse)
+        fig_inuse_paired(iu, out)
+        fig_inuse_gained(iu, out)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,9 @@ Clear up: effect_trials >= MIN_TRIALS and >= MIN_SEEDS of 5 seeds > 0; clear dow
   fired:   up = correct fire, down = WRONG FIRE   (keeping the old model would have been better)
   skipped: up = MISSED FIRE (a finetune would have been better), down = correct skip
 Windows of fired blocks tile the session; windows of consecutive skipped blocks overlap (they end at the same fire).
+Selection: a window that ends at the next fire ends on a block chosen for the live model's errors, which favours the finetune at skipped blocks.
+Every number is also given on the window without that block (x_ columns; windows ending at the session end or the cap are kept whole); a window
+of only that block has no trials left. Trust a conclusion only where both versions agree.
 Outputs in results/finetune_eval/f2/: inuse_per_decision.csv, inuse_pooled.csv, inuse_summary.txt (with --name X: inuse_per_decisionX.csv, ...)
 """
 import argparse
@@ -44,6 +47,28 @@ def direction(effect_trials, seed_effects):
     return 0
 
 
+def without_selecting_block(win, last, fired, i):
+    """The window minus its last block when that block is the next fired block (chosen for the live model's errors); else the whole window."""
+    later = np.flatnonzero(np.asarray(fired)[i + 1:])
+    if len(later) and len(win) and last[i + 1 + later[0]] == win[-1]:
+        return win[win <= last[i + later[0]]]
+    return win
+
+
+def score(lab, pv, M, j, fired, pre):
+    e = A.decision_effect(lab[j], pv[j], M[:, j])
+    rec = {pre + "n": e["n"], pre + "keep_acc": e["parent_acc"], pre + "ft_acc": e["child_acc"], pre + "effect": e["effect"],
+           pre + "effect_trials": e["effect"] * e["n"] if e["n"] else np.nan}
+    for si, v in enumerate(e["seed_effects"]):
+        rec[f"{pre}effect_s{si}"] = v
+    rec[pre + "direction"] = direction(rec[pre + "effect_trials"], e["seed_effects"]) if e["n"] else 0
+    rec[pre + "label"] = LABELS[fired][rec[pre + "direction"]] if e["n"] else "no trials"
+    return rec
+
+
+VERSIONS = (("", "full window"), ("x_", "window without the selecting block"))
+
+
 def build(subs):
     dec = pd.read_csv(os.path.join(A.OUT, "decisions.csv")).sort_values("d")
     order = {}
@@ -56,31 +81,29 @@ def build(subs):
         win = inuse_seqs(last, fired, i, len(lab))
         if len(win) == 0:
             continue
-        e = A.decision_effect(lab[win], pv[win], M[:, win])
-        if e["n"] == 0:
+        rec = {k: d[k] for k in ("session", "model", "d", "run", "block", "n_trials", "is_cal", "errors", "run_acc", "fired", "last_seq")}
+        rec.update(score(lab, pv, M, win, int(d.fired), ""))
+        if rec["n"] == 0:
             continue
         later = np.flatnonzero(fired[i + 1:])
         oo = online_ok[win]
-        rec = {k: d[k] for k in ("session", "model", "d", "run", "block", "n_trials", "is_cal", "errors", "run_acc", "fired", "last_seq")}
-        rec.update(win_first=int(win[0]), win_last=int(win[-1]), n_win=len(win), n=e["n"], to_end=int(len(later) == 0),
+        rec.update(win_first=int(win[0]), win_last=int(win[-1]), n_win=len(win), to_end=int(len(later) == 0),
                    capped=int(len(win) == CF.TEST_N and (len(later) == 0 or last[i + 1 + later[0]] > win[-1])),
-                   keep_acc=e["parent_acc"], ft_acc=e["child_acc"], effect=e["effect"], effect_trials=e["effect"] * e["n"],
                    online_acc=float(np.nanmean(oo)) if (~np.isnan(oo)).any() else np.nan)
-        for si, v in enumerate(e["seed_effects"]):
-            rec[f"effect_s{si}"] = v
-        rec["seeds_up"], rec["seeds_down"] = int((e["seed_effects"] > 0).sum()), int((e["seed_effects"] < 0).sum())
-        rec["direction"] = direction(rec["effect_trials"], e["seed_effects"])
-        rec["label"] = LABELS[int(d.fired)][rec["direction"]]
+        rec.update(score(lab, pv, M, without_selecting_block(win, last, fired, i), int(d.fired), "x_"))
         recs.append(rec)
     return pd.DataFrame(recs)
 
 
-def summarize(g, rng):
-    """Pooled numbers of one group of decisions (all fired or all skipped)."""
-    lo, hi = A.boot_ci(g.effect, g.n, rng)
-    return dict(n_blocks=len(g), n_trials=int(g.n.sum()), keep_acc=A.pooled(g.keep_acc, g.n), ft_acc=A.pooled(g.ft_acc, g.n),
-                effect=A.pooled(g.effect, g.n), ci_lo=lo, ci_hi=hi, trials_gained=float(g.effect_trials.sum()),
-                up=int((g.direction == 1).sum()), down=int((g.direction == -1).sum()), unclear=int((g.direction == 0).sum()))
+def summarize(g, rng, pre=""):
+    """Pooled numbers of one group of decisions (all fired or all skipped); pre = column prefix of the window version."""
+    g = g[g[pre + "n"] > 0]
+    n = g[pre + "n"]
+    lo, hi = A.boot_ci(g[pre + "effect"], n, rng)
+    dr = g[pre + "direction"]
+    return dict(n_blocks=len(g), n_trials=int(n.sum()), keep_acc=A.pooled(g[pre + "keep_acc"], n), ft_acc=A.pooled(g[pre + "ft_acc"], n),
+                effect=A.pooled(g[pre + "effect"], n), ci_lo=lo, ci_hi=hi, trials_gained=float(g[pre + "effect_trials"].sum()),
+                up=int((dr == 1).sum()), down=int((dr == -1).sum()), unclear=int((dr == 0).sum()))
 
 
 def report(df, subs):
@@ -97,21 +120,22 @@ def report(df, subs):
     units += [(name, df[df.model.isin(ms)]) for name, ms in A.GROUPS]
     for fired, title, cols in ((1, "Wrong fires (blocks the gate fired on): keep the old model vs the finetune the gate made", ("correct", "WRONG")),
                                (0, "Missed fires (blocks the gate skipped): keep (what the gate did) vs a finetune", ("MISSED", "correct skip"))):
-        L.append(f"== {title} ==")
-        L.append(f"  {'unit':10} {'blocks':>6} {'trials':>6}  keep   ft    effect  95% CI             gained  {cols[0]:>8} {cols[1]:>12} unclear  rate")
-        for name, u in units:
-            g = u[u.fired == fired]
-            if g.empty:
-                L.append(f"  {name:10} {0:6}")
-                continue
-            r = summarize(g, rng)
-            bad = r["down"] if fired else r["up"]
-            rows.append(dict(unit=name, fired=fired, **r, rate=bad / r["n_blocks"]))
-            L.append(f"  {name:10} {r['n_blocks']:6} {r['n_trials']:6}  {r['keep_acc']:.3f} {r['ft_acc']:.3f} {A.fmt(r['effect'])} "
-                     f"[{A.fmt(r['ci_lo'])}, {A.fmt(r['ci_hi'])}] {r['trials_gained']:+7.1f}  {r['up']:8} {r['down']:12} {r['unclear']:7}  "
-                     f"{bad}/{r['n_blocks']} = {bad / r['n_blocks']:.2f}")
-        L.append(f"  rate = {'wrong fires / fired blocks' if fired else 'missed fires / skipped blocks'}; gained = sum of (finetuned - kept) correct trials")
-        L.append("")
+        for pre, vname in VERSIONS:
+            L.append(f"== {title}; {vname} ==")
+            L.append(f"  {'unit':10} {'blocks':>6} {'trials':>6}  keep   ft    effect  95% CI             gained  {cols[0]:>8} {cols[1]:>12} unclear  rate")
+            for name, u in units:
+                g = u[(u.fired == fired) & (u[pre + "n"] > 0)]
+                if g.empty:
+                    L.append(f"  {name:10} {0:6}")
+                    continue
+                r = summarize(g, rng, pre)
+                bad = r["down"] if fired else r["up"]
+                rows.append(dict(window=vname, unit=name, fired=fired, **r, rate=bad / r["n_blocks"]))
+                L.append(f"  {name:10} {r['n_blocks']:6} {r['n_trials']:6}  {r['keep_acc']:.3f} {r['ft_acc']:.3f} {A.fmt(r['effect'])} "
+                         f"[{A.fmt(r['ci_lo'])}, {A.fmt(r['ci_hi'])}] {r['trials_gained']:+7.1f}  {r['up']:8} {r['down']:12} {r['unclear']:7}  "
+                         f"{bad}/{r['n_blocks']} = {bad / r['n_blocks']:.2f}")
+            L.append(f"  rate = {'wrong fires / fired blocks' if fired else 'missed fires / skipped blocks'}; gained = sum of (finetuned - kept) correct trials")
+            L.append("")
     L.append("== Wrong / missed fires by window length (A+B) ==")
     for fired, bad, name in ((1, -1, "wrong fire"), (0, 1, "missed fire")):
         g = df[df.fired == fired]

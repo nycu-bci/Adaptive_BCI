@@ -114,6 +114,19 @@ def test_inuse_window_runs_to_the_next_fired_block():
     assert len(I.inuse_seqs(last, fired, 3, 16)) == 0
 
 
+def test_window_without_the_selecting_block():
+    last, fired = np.array([3, 7, 11, 15, 19]), np.array([1, 0, 0, 1, 0])
+    w = I.inuse_seqs(last, fired, 0, 24)
+    assert list(I.without_selecting_block(w, last, fired, 0)) == list(range(4, 12))  # blocks 2-3; block 4 (next fire) dropped
+    w = I.inuse_seqs(last, fired, 2, 24)
+    assert len(I.without_selecting_block(w, last, fired, 2)) == 0  # window was only the selecting block
+    w = I.inuse_seqs(last, fired, 3, 24)
+    assert list(I.without_selecting_block(w, last, fired, 3)) == list(range(16, 24))  # no later fire: kept whole
+    last2, fired2 = np.array([3, 103]), np.array([0, 1])
+    w = I.inuse_seqs(last2, fired2, 0, 200)
+    assert list(I.without_selecting_block(w, last2, fired2, 0)) == list(range(4, 52))  # capped before the fire: kept whole
+
+
 def test_direction_needs_size_and_seed_agreement():
     assert I.direction(1.0, [0.25, 0.25, 0.25, 0.25, -0.25]) == 1
     assert I.direction(0.8, [0.25] * 5) == 0  # under 1 trial
