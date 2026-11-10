@@ -2,6 +2,23 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-11-10 (offline analysis: F2 on sub02–05, online line, in-use windows)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_f2.py` 10/10. No online code changed.
+
+- **Other sessions**: `--name` suffix for the F2 analysis and figures; run on sub02–05 (162 decisions, gate matches the logged decision on all 338 blocks of the 5 sessions). Next-48 result, A+B: fired +2.7 pp (+1.1 to +4.2), skipped −0.3 pp (−2.8 to +2.5).
+- **Figures**: paired figure (accuracy if skipped vs if finetuned per block) and accuracy timeline with an online line (the checkpoint actually in use at each trial, from `trial_checkpoint_all.csv.gz`).
+- **In-use windows**: [`f2_inuse.py`](../python/analysis/finetune_eval/f2_inuse.py) judges each block only on the trials its choice would be in use: from the next block through the next block the gate fired on (or the session end), capped at 48. Fired blocks → wrong fires (keeping the old model clearly better); skipped blocks → missed fires (a finetune clearly better). Clear = ≥ 1 trial and ≥ 4 of 5 seeds agree. Figures `f2_inuse_paired.png`, `f2_inuse_gained.png`. [`f2_analyze.py`](../python/analysis/finetune_eval/f2_analyze.py): vote loading split into `decision_votes()` (outputs byte-identical).
+- **Selection caveat**: a window that ends at the next fire ends on a block chosen for the live model's errors, which favours the finetune at skipped blocks (last block +19.3 pp vs rest +1.8 pp, sub01+05). Every number is also given without that block, which is biased the other way (the blocks kept are ones where the live model did well). The two versions bracket the truth; trust only what both show.
+- **Result** (finetuned − kept, A+B; full window / without the last block):
+
+  | | sub01+05 | sub02–05 |
+  |---|---|---|
+  | Fired | +1.8 / −0.4 pp; wrong fires 11% / 24% | +3.0 / −2.5 pp; wrong fires 11% / 17% |
+  | Skipped | −0.1 / −1.8 pp; missed fires 39% / 24% | −4.6 / −6.1 pp; missed fires 12% / 6% |
+
+  Both versions agree: sub05 A skipped correctly (−8.1 pp, all 12 skips); missed fires are rare in sub02–05 (mostly sub05 A); sub01 A misses some useful fires (+3.2 / +1.3 pp). Not settled: whether the gate's fires help beyond the block right after them (most fired windows are one block, so only 21–23 fired blocks remain without it).
+
 ## 2026-11-03 (offline analysis: F2, how good is the current finetune gate)
 
 Plan: [`plan_finetune_evaluation.md`](plan_finetune_evaluation.md) (F2). Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_f2.py` 7/7. No online code changed.
