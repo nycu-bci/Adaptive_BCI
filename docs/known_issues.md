@@ -18,6 +18,7 @@ Issues of the A/B online system. Moved here from `docs/plan_ab_online_scoring_ga
 | M2 | Medium | Training ignores the 0.25 s just before the vote | Python, data |
 | M3 | Medium | Replay buffers are empty after a Python restart | Python, training |
 | M4 | Medium | A song started while the label is red is not trained (added 2026-10-18) | Unity, connection |
+| M5 | Medium | SPRT finetune gate parameters chosen before any SPRT data (added 2026-11-16) | Python, training |
 | L1 | Low | Main loop polls once per second | Python, timing |
 | L2 | Low | TCP messages have no framing | Unity + Python, TCP |
 | L3 | Low | Vote with 0 or 1 predictions | Unity, vote |
@@ -162,6 +163,11 @@ Issues of the A/B online system. Moved here from `docs/plan_ab_online_scoring_ga
 - **What:** the watchdog starts when `LSL.setup_lsl_inlet` prints `Connected to LSL stream`. With `is_simulated_eeg` (`config.json`), that line never runs.
 - **Effect:** no "Waiting for Unity connection" or "Connection to unity lost" warnings in simulated-EEG tests.
 - **Fix idea:** also start the watchdog when simulated EEG starts.
+
+### M5. SPRT finetune gate parameters chosen before any SPRT data (Medium, added 2026-11-16)
+- **What:** the default `finetune_gate = "sprt"` uses p0 = 0.5, p1 = 0.75, α = 0.05, β = 0.2 (`online_adaptation` in `python/config.json`). They were picked from a simulation with fixed model accuracy, before any session ran with the SPRT gate.
+- **Effect:** on the recorded sessions (sub01–05 ses1, `python/analysis/sprt_gate_replay.py`) the SPRT gate would fire 40 finetunes (A 20, B 20) where the block gate fired 166 (A 88, B 78). Fewer finetunes driven by noise, but also fewer chances to adapt. Whether that helps or hurts accuracy is not known.
+- **Next step:** after the SPRT data collection, review the parameters with `run{N}/sprt_trials.csv` and `ab_blocks.csv` (trigger, sprt_A, sprt_B): how often each model crossed each line, accuracy after SPRT finetunes vs the F2 results for the block gate.
 
 ### L8. No scoring in Static runs; `unity/` (VR) copy not updated (Low, scope)
 - **What:**

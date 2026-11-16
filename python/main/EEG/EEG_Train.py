@@ -297,7 +297,7 @@ class EEGFineTunePipeline:
     """線上 Calibration 快速微調 Pipeline（Replay Buffer 增量學習）：A、B 兩個模型平行、各自判斷要不要微調，只有 live 的送給 Unity"""
 
     HEADER = ["block", "n_trials", "correct_A", "correct_B", "streak", "live", "ckpt_A", "ckpt_B", "failed", "mode",
-              "ft_A", "ft_B", "ft_seconds", "swap_time"]
+              "ft_A", "ft_B", "ft_seconds", "swap_time", "trigger", "sprt_A", "sprt_B"]
 
     def __init__(self, tcp_server=None):
         self.batch_size = config.adaption_batch_size
@@ -319,25 +319,29 @@ class EEGFineTunePipeline:
         self.counter_run = None
         self.models_changed = False  # 最近一次 run_calibration 有沒有任何模型被微調或 live 模型改變 (沒有的話不用重新載入權重)
         self.last_row = None  # 最近一個 block 寫進 ab_blocks.csv 的位置，載入新權重後補上 swap_time
+        self.last_trained = {}  # 最近一次 run_calibration 各模型有沒有微調成功 (SPRT 用來判斷哪些 trial 是舊模型的)
 
     def init_pipeline(self):
         """初始化兩個模型的在線微調器"""
         for slot in self.slots.values():
             slot.init(self.batch_size, self.epochs, self.lr)
 
-    def run_calibration(self, seed=42):
+    def run_calibration(self, seed=42, sprt=None):
+        """sprt=None：舊的 block gate。SPRT 模式由 sprt_finetune 傳入
+        {"gates": {name: bool}, "trigger": "block"|"sprt", "switch_scores": scores 或 None, "scores": {name: float}}"""
         self.models_changed = False
+        self.last_trained = {}
         trials, global_value.last_block_trials = global_value.last_block_trials, None
         if not trials or not global_value.train_np_data:  # 這次沒有存到新資料（舊資料不重複訓練、不重複計分）
             print(f"{config.TAGS.WARNING.value} 無新的校正資料，略過微調")
         else:
-            self._calibrate(trials, seed)
+            self._calibrate(trials, seed, sprt)
 
         if self.tcp_server:
             time.sleep(0.5)
             self.tcp_server.broadcast(config.CALIBRATION_FINISH_STR)
 
-    def _calibrate(self, trials, seed):
+    def _calibrate(self, trials, seed, sprt=None):
         if any(slot.trainer is None for slot in self.slots.values()):
             self.init_pipeline()
 
@@ -353,8 +357,13 @@ class EEGFineTunePipeline:
 
         scores, per_trial = score_block(trials)  # 微調前計分：live 模型用 Unity 的結果，另一個模型用同一時間的 Unity 式投票
         live_before = global_value.live_model
-        self._decide_live(scores)
-        gates = self._gates(scores)
+        if sprt is None:
+            self._decide_live(scores)
+            gates = self._gates(scores)
+        else:  # SPRT：gate 由每個 trial 的 SPRT 決定；切換 live 只在 4-trial block 結束時，用這 4 個 trial 的分數
+            if sprt.get("switch_scores") is not None:
+                self._decide_live(sprt["switch_scores"])
+            gates = sprt["gates"]
         failures = self._failures_per_model(train_data, per_trial)
 
         failed = []
@@ -375,9 +384,10 @@ class EEGFineTunePipeline:
             t.join()
         ft_seconds = time.perf_counter() - start
         self.models_changed = any(trained.values()) or global_value.live_model != live_before
+        self.last_trained = {name: bool(trained.get(name)) for name in self.slots}
 
         global_value.NOW_TRAINED_CHECKPOINT = getattr(global_value, f"{global_value.live_model}_CHECKPOINT")
-        self._log_block(scores, failed, trained, ft_seconds)
+        self._log_block(scores, failed, trained, ft_seconds, sprt)
 
     def _gates(self, scores):
         """每個模型自己決定要不要微調：本 block 至少錯一個 trial，且本 run 累計的 Unity 式正確率 < finetune_acc_threshold"""
@@ -425,15 +435,18 @@ class EEGFineTunePipeline:
             self.streak = 0
             print(f"{config.TAGS.INFO.value} auto：切換 live 模型 {cur} -> {other}")
 
-    def _log_block(self, scores, failed, trained, ft_seconds):
+    def _log_block(self, scores, failed, trained, ft_seconds, sprt=None):
         self.block += 1
         path = os.path.join(config.getRunDataDir(), "ab_blocks.csv")
         new_file = not os.path.exists(path)
+        sprt_scores = (sprt or {}).get("scores", {})
         row = [self.block, max(scores["A"][1], scores["B"][1]), scores["A"][0], scores["B"][0],
                self.streak, global_value.live_model,
                os.path.basename(global_value.A_CHECKPOINT), os.path.basename(global_value.B_CHECKPOINT),
                "".join(failed), global_value.run_mode,
-               int(bool(trained.get("A"))), int(bool(trained.get("B"))), f"{ft_seconds:.2f}", ""]
+               int(bool(trained.get("A"))), int(bool(trained.get("B"))), f"{ft_seconds:.2f}", "",
+               sprt["trigger"] if sprt else "block",
+               *(f"{sprt_scores[n]:.3f}" if n in sprt_scores else "" for n in ("A", "B"))]
         with open(path, "a", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             if new_file:
@@ -454,7 +467,7 @@ class EEGFineTunePipeline:
                 rows = list(csv.reader(f))
             for row in rows[1:]:
                 if row and row[0] == str(block):
-                    row[len(self.HEADER) - 1] = f"{swap_time:.3f}"
+                    row[self.HEADER.index("swap_time")] = f"{swap_time:.3f}"
             with open(path, "w", encoding="utf-8", newline="") as f:
                 csv.writer(f).writerows(rows)
         except Exception as e:

@@ -2,6 +2,16 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-11-16 (online: Wald SPRT finetune gate)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` 39/39, `test_sprt_gate.py` 8/8, `test_f2.py` 10/10, `test_session_log.py` 2/2.
+
+- **New gate** `online_adaptation.finetune_gate = "sprt"` (default in `python/config.json`; `"block"` restores the old gate with no code change). Each model (A, B) runs a Wald SPRT on its per-trial correctness; a model is finetuned as soon as its score crosses the lower line, mid-block included. Parameters `sprt_p0` / `sprt_p1` / `sprt_alpha` / `sprt_beta` = 0.5 / 0.75 / 0.05 / 0.2, to be reviewed after the data collection (M5 in `known_issues.md`).
+- **New files**: [`sprt_gate.py`](../python/main/Utils/sprt_gate.py) (the test), [`sprt_finetune.py`](../python/main/EEG/sprt_finetune.py) (per-trial tick: own log pointer, scoring, `run{N}/sprt_trials.csv`, save + finetune decisions; trials voted before a model's new weights were loaded are `stale`).
+- **Hooks in existing files** (all behind `finetune_gate == "sprt"` and a known `MODE:`; old Unity / the VR project keeps the block path, since its `Calibration2.cs` waits for "calibration done"): `should_train_after` fires every trial; `MIState` / `CalibrationState` call the tick; `saveDataAsPtFromPointer` accepts a single complete trial instead of ≥ 7 log lines; `run_calibration(sprt=...)` takes the gates from the tick and decides the live model only at 4-trial block ends.
+- **`ab_blocks.csv`**: new columns `trigger` (`block` / `sprt`), `sprt_A`, `sprt_B`; `record_swap` finds `swap_time` by name.
+- **Offline replay** [`sprt_gate_replay.py`](../python/analysis/sprt_gate_replay.py) on sub01–05 ses1: the replayed block gate matches every logged finetune (A 88, B 78); the SPRT gate would fire A 20, B 20.
+
 ## 2026-11-10 (offline analysis: F2 on sub02–05, online line, in-use windows)
 
 Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_f2.py` 10/10. No online code changed.

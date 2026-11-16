@@ -148,7 +148,8 @@ class UnityTCPReader:
         """已知 MODE 時：每 trial_train_interval 個 trial (trial 編號從 0 起算) 檢查一次，只在 Adaptive 或 Calibration 歌曲 (Unity 送 Calibration 之後立刻送 MI，所以用 is_calibration_run 旗標而不是 stage 字串)"""
         if not global_value.run_mode:
             return False
-        if (idx + 1) % config.trial_train_interval != 0:
+        interval = 1 if config.FINETUNE_GATE == "sprt" else config.trial_train_interval  # SPRT：每個 trial 都計分
+        if (idx + 1) % interval != 0:
             return False
         return global_value.run_mode == "Adaptive" or global_value.is_calibration_run
 

@@ -35,7 +35,7 @@ LIVE_PATTERN = re.compile(r'Trial\s+(\d+)\s+(START|CUT|WRONG_CUT|END):\s*([\d\.]
 STATE_KEYS = ("A_CHECKPOINT", "B_CHECKPOINT", "NOW_TRAINED_CHECKPOINT", "LIVE_MODE", "live_model", "train_np_data",
               "last_block_trials", "eeg_buffer", "broadcast_model", "trial_live", "trial_start_ts", "run_mode",
               "runCount", "vote_on_at", "measured_vote_offset", "unity_marker_string_calibration",
-              "unity_marker_string_stage", "subject", "session", "is_calibration_run", "run_start_time")
+              "unity_marker_string_stage", "subject", "session", "is_calibration_run", "run_start_time", "last_swap_time")
 
 
 def make_ckpt(path, n_chans, seed=0):
@@ -53,6 +53,9 @@ class Env:
         os.makedirs(self.ckpt_dir)
         self.saved = {k: getattr(gv, k) for k in STATE_KEYS}
         self.saved_cfg = (config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir, config.getSessionCheckpointDir)
+        self.saved_gate = (config.FINETUNE_GATE, config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA)
+        config.FINETUNE_GATE = "block"  # 舊測試照舊走 block gate；SPRT 測試自己切換
+        config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA = 0.5, 0.75, 0.05, 0.2
         gv.A_CHECKPOINT = os.path.join(self.dir, "cA_000.pth")
         gv.B_CHECKPOINT = os.path.join(self.dir, "cB_000.pth")
         gv.NOW_TRAINED_CHECKPOINT = gv.A_CHECKPOINT
@@ -74,6 +77,7 @@ class Env:
         for k, v in self.saved.items():
             setattr(gv, k, v)
         config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir, config.getSessionCheckpointDir = self.saved_cfg
+        config.FINETUNE_GATE, config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA = self.saved_gate
 
     def new_block(self, t0, seed, a_ok=(False,) * 4, b_ok=(False,) * 4, reverse=False):
         """
@@ -840,6 +844,254 @@ def test_lobby_clears_block_flag_and_states_skip_lobby_log():
         assert game.logLinePointer == len(lines) + 3
     finally:
         gv.unity_marker_string_calibration, gv.unity_marker_string_stage = old_flag, old_stage
+
+
+# ---- SPRT gate (online_adaptation.finetune_gate = "sprt") ----
+T0 = 1_000_000.0
+
+
+class SprtGame:
+    """main.game_state.Game 的替身：真的 log 檔 + 真的 run_calibration；存檔只把 log pointer 之後的完整 trial 存成 .pt (沒有 EEG csv)"""
+
+    def __init__(self, env, pipe, swap_at=None):
+        from main.EEG.sprt_finetune import SprtTicker
+        self.env, self.ft_pipeline = env, pipe
+        self.logLinePointer = 0
+        self.unity_reader = types.SimpleNamespace(filename=os.path.join(env.dir, "log.txt"), flushLog=lambda: None)
+        open(self.unity_reader.filename, "w").close()
+        self.sprt_ticker = SprtTicker()
+        self.saves, self.swap_at = [], swap_at or (lambda: time.time())
+
+    def trial(self, idx, a_ok, b_ok, tick=True):
+        """寫一個 trial 的 START / CUT 或 WRONG_CUT / END 和兩個模型的假預測；tick=True 時像 main loop 一樣處理"""
+        start, label = T0 + 10 * idx, idx % 2
+        vote = start + 4.25
+        lines = [f"Trial {idx} START: {start:.3f} LABEL: {label} MODE: Adaptive",
+                 f"Trial {idx} {'CUT' if a_ok else 'WRONG_CUT'}: {vote:.3f}", f"Trial {idx} END: {start + 4.95:.3f} LABEL: {label}"]
+        with open(self.unity_reader.filename, "a") as f:
+            f.write("\n".join(lines) + "\n")
+        with gv.prediction_log_lock:
+            for k in range(120):
+                pa, pb = (label if a_ok else 1 - label), (label if b_ok else 1 - label)
+                gv.prediction_logs["A"].append((start + 0.035 * k, pa, 0.9 if pa else 0.1))
+                gv.prediction_logs["B"].append((start + 0.035 * k, pb, 0.9 if pb else 0.1))
+        if tick:
+            self.sprt_ticker.tick(self)
+
+    def saveDataAsPtFromPointer(self):
+        trials, ptr, _ = readLogFromPointer(self.unity_reader.filename, self.logLinePointer)
+        ended = sorted(i for i, t in trials.items() if "start" in t and "end" in t)
+        if not ended:
+            return
+        n = len(ended)
+        x = np.random.default_rng(ended[0]).standard_normal((n, config.N_CHANNELS, 1000))
+        y = np.array([trials[i]["label"] for i in ended])
+        fails = np.array(["wrong_cut" in trials[i] for i in ended])
+        path = os.path.join(self.env.dir, f"data_sprt_{ended[0]}.pt")
+        torch.save({"x_data": x, "y_data": y, "failures": fails, "trial_ids": np.array(ended)}, path)
+        gv.train_np_data.append(path)
+        gv.last_block_trials = {i: trials[i] for i in ended}
+        self.logLinePointer = ptr
+        self.saves.append(ended)
+
+    def dump_predictions(self):
+        pass
+
+    def swap_in_new_models(self):
+        if self.ft_pipeline.models_changed:
+            gv.last_swap_time = self.swap_at()
+            self.ft_pipeline.record_swap(gv.last_swap_time)
+
+
+def sprt_rows(env):
+    return [r.split(",") for r in open(os.path.join(env.dir, "sprt_trials.csv")).read().splitlines()]
+
+
+def sprt_env():
+    env = Env()
+    config.FINETUNE_GATE = "sprt"
+    make_ckpt(gv.B_CHECKPOINT, config.N_CHANNELS, seed=1)
+    gv.last_swap_time = None
+    pipe = EEGFineTunePipeline()
+    pipe.init_pipeline()
+    return env, pipe
+
+
+def test_sprt_mid_block_finetunes_only_the_model_that_crossed():
+    env, pipe = sprt_env()
+    try:
+        game = SprtGame(env, pipe, swap_at=lambda: T0 + 25)      # 新 A 在 trial 2 投票 (T0+24.25) 之後、trial 3 之前載入
+        game.trial(0, False, True); game.trial(1, False, True)
+        assert game.saves == [] and ckpt_files(env) == []         # A -1.39，還沒跨線：不存檔、不微調
+        game.trial(2, False, True)                                # A -2.08 <= -1.56 -> 立刻微調 A
+        assert game.saves == [[0, 1, 2]] and ckpt_files(env) == ["cA_001.pth"]
+        row = abrows(env)[1]
+        h = EEGFineTunePipeline.HEADER
+        assert row[h.index("trigger")] == "sprt" and row[h.index("n_trials")] == "3" and row[10:12] == ["1", "0"]
+        assert row[h.index("sprt_A")] == "0.000" and row[h.index("swap_time")] == f"{T0 + 25:.3f}"
+        assert game.sprt_ticker.gates["A"].score == 0.0 and abs(game.sprt_ticker.gates["B"].score - 3 * 0.405465) < 1e-5
+        game.trial(3, True, True)                                 # block 結束：存檔但不微調，兩個 buffer 都長大
+        assert game.saves == [[0, 1, 2], [3]] and ckpt_files(env) == ["cA_001.pth"]
+        row = abrows(env)[2]
+        assert row[h.index("trigger")] == "block" and row[10:12] == ["0", "0"] and row[h.index("n_trials")] == "1"
+        assert buffer_total(pipe.slots["A"])[0] == buffer_total(pipe.slots["B"])[0] == 24
+        assert sum(int(r[1]) for r in abrows(env)[1:]) == 4       # n_trials 加起來 = trial 數
+        rows = sprt_rows(env)
+        assert rows[0] == ["trial", "model", "live", "correct", "step", "score", "decision", "p0", "p1", "alpha", "beta"]
+        assert len(rows) == 1 + 8 and rows[5][:7] == ["2", "A", "A", "0", "-0.693", "-2.079", "finetune"]
+        assert rows[7][:4] == ["3", "A", "A", "1"] and rows[7][6] == ""   # trial 3 是新 A 的 trial
+    finally:
+        env.close()
+
+
+def test_sprt_good_resets_and_trials_before_swap_are_stale():
+    env, pipe = sprt_env()
+    try:
+        game = SprtGame(env, pipe, swap_at=lambda: T0 + 45)      # 載入很慢：trial 3、4 還是舊 A 投的票
+        for i in range(3):
+            game.trial(i, False, True, tick=False)
+        game.sprt_ticker.tick(game)                               # main loop 卡住後一次處理 3 個 trial
+        assert game.saves == [[0, 1, 2]] and ckpt_files(env) == ["cA_001.pth"]
+        game.trial(3, False, True); game.trial(4, False, True)
+        rows = [r for r in sprt_rows(env)[1:] if r[1] == "A"]
+        assert [r[6] for r in rows] == ["", "", "finetune", "stale", "stale"]
+        assert game.sprt_ticker.gates["A"].score == 0.0 and ckpt_files(env) == ["cA_001.pth"]
+        game.trial(5, True, True); game.trial(6, True, True)      # B 第 7 個正確 -> good，分數歸零，不微調
+        b = [r for r in sprt_rows(env)[1:] if r[1] == "B"]
+        assert b[6][6] == "good" and game.sprt_ticker.gates["B"].score == 0.0
+        assert abs(game.sprt_ticker.gates["A"].score - 2 * 0.405465) < 1e-5
+        assert "cB_001.pth" not in ckpt_files(env)
+    finally:
+        env.close()
+
+
+def test_sprt_scores_reset_on_new_run():
+    env, pipe = sprt_env()
+    try:
+        game = SprtGame(env, pipe)
+        game.trial(0, False, True); game.trial(1, False, True)
+        assert abs(game.sprt_ticker.gates["A"].score + 1.386294) < 1e-5
+        gv.runCount += 1                                          # 新 run：新 log 檔，pointer 從 0 開始
+        game.unity_reader.filename = os.path.join(env.dir, "log_run2.txt")
+        open(game.unity_reader.filename, "w").close()
+        game.logLinePointer = 0
+        game.trial(0, False, True)
+        assert abs(game.sprt_ticker.gates["A"].score + 0.693147) < 1e-5 and ckpt_files(env) == []
+        assert game.sprt_ticker.score_pointer == 3
+    finally:
+        env.close()
+
+
+def test_sprt_switching_still_decided_on_four_trial_blocks():
+    env, pipe = sprt_env()
+    try:
+        gv.LIVE_MODE = "auto"
+        game = SprtGame(env, pipe)
+        a_pattern = (True, False, True, False)                    # A 2/4，不會跨 SPRT 線；B 全對 (第 7 個 -> good)
+        for i in range(8):
+            game.trial(i, a_pattern[i % 4], True)
+            if i == 3:
+                assert pipe.streak == 1 and gv.live_model == "A"
+        assert gv.live_model == "B" and pipe.streak == 0          # 連兩個 block B 較好 -> 切換
+        rows = abrows(env)
+        assert len(rows) == 3 and [r[1] for r in rows[1:]] == ["4", "4"] and ckpt_files(env) == []
+    finally:
+        env.close()
+
+
+def test_sprt_trigger_every_trial_and_calibration_song():
+    env = Env()
+    try:
+        config.FINETUNE_GATE = "sprt"
+        reader = UnityTCPReader()
+        reader.csv_file = io.StringIO()
+        flag = lambda: gv.unity_marker_string_calibration
+        now = time.time()
+        for i in range(3):                                        # Adaptive：每個 trial 都觸發
+            reader.process_message(f"Trial {i} START: {now + 10 * i:.3f} LABEL: 0 MODE: Adaptive", None)
+            reader.process_message(f"Trial {i} END: {now + 10 * i + 5:.3f} LABEL: 0", None)
+            assert flag() == config.RECEIVE_UNITY_CALIBRATION_START_STR
+            gv.unity_marker_string_calibration = ""
+        reader.process_message(f"Trial 5 START: {now + 50:.3f} LABEL: 0 MODE: Static", None)
+        reader.process_message(f"Trial 5 END: {now + 55:.3f} LABEL: 0", None)
+        assert flag() == ""                                       # 一般 Static 歌曲：不觸發
+        gv.is_calibration_run = True                              # Calibration 歌曲：一樣每個 trial
+        reader.process_message(f"Trial 6 END: {now + 65:.3f} LABEL: 0", None)
+        assert flag() == config.RECEIVE_UNITY_CALIBRATION_START_STR
+    finally:
+        env.close()
+
+
+def test_sprt_states_call_ticker_and_block_states_do_not():
+    env = Env()
+    try:
+        from main.game_state import MIState, CalibrationState
+        old_path = ["save", "calib", "dump", "swap"]
+        # 舊版 Unity (沒有 MODE，例如 VR 專案的 Calibration2 會等 calibration done)：SPRT 設定下也走舊路徑
+        for gate, mode, want in (("sprt", "Adaptive", ["tick"]), ("sprt", "", old_path), ("block", "Adaptive", old_path)):
+            config.FINETUNE_GATE = gate
+            for state in (MIState(), CalibrationState()):
+                order = []
+                game = types.SimpleNamespace(
+                    sprt_ticker=types.SimpleNamespace(tick=lambda g: order.append("tick")),
+                    saveDataAsPtFromPointer=lambda: order.append("save"),
+                    ft_pipeline=types.SimpleNamespace(run_calibration=lambda: order.append("calib")),
+                    swap_in_new_models=lambda: order.append("swap"), dump_predictions=lambda: order.append("dump"))
+                gv.unity_marker_string_stage, gv.run_mode = "", mode
+                gv.unity_marker_string_calibration = config.RECEIVE_UNITY_CALIBRATION_START_STR
+                state.update(game)
+                assert order == want and gv.unity_marker_string_calibration == "", (gate, mode, order)
+    finally:
+        env.close()
+
+
+def test_sprt_real_save_keeps_a_single_trial():
+    """Game.saveDataAsPtFromPointer with a real EEG csv: SPRT mode saves one trial (3 log lines); block mode still needs >= 7 lines."""
+    from main.game_state import Game
+    from main.Utils.file_pointer_reader import extractRecordEpoch
+    env = Env()
+    try:
+        csv_path, log_path = os.path.join(env.dir, "eeg.csv"), os.path.join(env.dir, "log.txt")
+        header = ["# header"] * 11
+        header[3] = "Record datetime: 2026-11-16 10:00:00.000000"
+        fs, n_cols = 500, max(config.channel_index) + 1
+        with open(csv_path, "w") as f:
+            f.write("\n".join(header) + "\n")
+            rng = np.random.default_rng(0)
+            for i in range(30 * fs):
+                f.write(",".join([f"{i / fs:.3f}"] + [f"{v:.2f}" for v in rng.standard_normal(n_cols - 1)]) + "\n")
+        epoch = extractRecordEpoch(csv_path)
+        trial_lines = lambda idx, rel: [f"Trial {idx} START: {epoch + rel:.3f} LABEL: {idx % 2} MODE: Adaptive",
+                                        f"Trial {idx} CUT: {epoch + rel + 4.25:.3f}", f"Trial {idx} END: {epoch + rel + 4.95:.3f} LABEL: {idx % 2}"]
+        open(log_path, "w").write("\n".join(trial_lines(0, 2.0)) + "\n")
+
+        game = Game.__new__(Game)
+        game.eeg_reader = types.SimpleNamespace(filename=csv_path, flushCsv=lambda: None)
+        game.unity_reader = types.SimpleNamespace(filename=log_path, flushLog=lambda: None)
+        game.csvLinePointer = game.logLinePointer = 0
+        gv.run_mode = "Adaptive"
+
+        config.FINETUNE_GATE = "block"
+        game.saveDataAsPtFromPointer()
+        assert gv.train_np_data == [] and game.logLinePointer == 0           # 3 行 < 7：block 模式照舊略過
+        config.FINETUNE_GATE = "sprt"
+        game.saveDataAsPtFromPointer()
+        assert len(gv.train_np_data) == 1 and game.logLinePointer == 3
+        d = torch.load(gv.train_np_data[0], map_location="cpu", weights_only=False)
+        assert d["x_data"].shape[:2] == (1, config.N_CHANNELS) and list(d["trial_ids"]) == [0] and sorted(gv.last_block_trials) == [0]
+        with open(log_path, "a") as f:
+            f.write("\n".join(trial_lines(1, 10.0)) + "\n")
+        game.saveDataAsPtFromPointer()
+        d = torch.load(gv.train_np_data[1], map_location="cpu", weights_only=False)
+        assert len(gv.train_np_data) == 2 and list(d["trial_ids"]) == [1] and game.logLinePointer == 6
+    finally:
+        env.close()
+
+
+def test_sprt_config_keys_read():
+    adapt = config.JSON_CONFIG.get("online_adaptation", {})
+    assert adapt.get("finetune_gate") == "sprt" and config.FINETUNE_GATE == "sprt"
+    assert (config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA) == (0.5, 0.75, 0.05, 0.2)
 
 
 def test_tcp_watchdog_waiting_then_silent_then_lost():

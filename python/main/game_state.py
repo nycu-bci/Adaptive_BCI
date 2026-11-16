@@ -11,6 +11,7 @@ from main.Utils.TCPServer import TCPServer
 from main.Utils.file_pointer_reader import readCsvFromPointer, readLogFromPointer, extractRecordEpoch
 from main.EEG.data_process_np import EEGDataLoader
 from main.EEG.EEG_Train import arrange_by_label
+from main.EEG.sprt_finetune import SprtTicker
 from main.Utils.some_functions import rename_file_with_time
 from main.Utils import trial_scoring
 import torch
@@ -139,17 +140,19 @@ class CalibrationState(GameState):
     def update(self, game):  # 需要加入一些文字 list
         # 20260226 改用 pointer-based 讀取，不再關閉/重建檔案，檔案只在回到 Lobby 時才關閉
         if global_value.unity_marker_string_calibration == config.RECEIVE_UNITY_CALIBRATION_START_STR:
-            print(f"\n{config.TAGS.INFO.value} 開始 online Calibration (pointer-based)")
             global_value.unity_marker_string_calibration = ""  # 清空字串
+            if config.FINETUNE_GATE == "sprt" and global_value.run_mode:  # 舊版 Unity (沒有 MODE) 等 calibration done，照舊
+                game.sprt_ticker.tick(game)
+            else:
+                print(f"\n{config.TAGS.INFO.value} 開始 online Calibration (pointer-based)")
+                # 使用 pointer-based 讀取，只讀取新增的 CSV/LOG 資料
+                game.saveDataAsPtFromPointer()
 
-            # 使用 pointer-based 讀取，只讀取新增的 CSV/LOG 資料
-            game.saveDataAsPtFromPointer()
+                game.ft_pipeline.run_calibration()
+                game.dump_predictions()
 
-            game.ft_pipeline.run_calibration()
-            game.dump_predictions()
-
-            # game.eeg_predictor.end_predict_eeg_thread()
-            game.swap_in_new_models()
+                # game.eeg_predictor.end_predict_eeg_thread()
+                game.swap_in_new_models()
 
         if global_value.unity_marker_string_stage == config.GameSTATE.TRAIN.value:
             self.go_to_training(game)
@@ -193,17 +196,19 @@ class MIState(GameState):
         if global_value.unity_marker_string_stage == config.GameSTATE.TRAIN.value:  # 訓練的部分改掉，改成下面這種方式， trial 式的訓練
             self.go_to_training(game)
         if global_value.unity_marker_string_calibration == config.RECEIVE_UNITY_CALIBRATION_START_STR:
-            print(f"\n{config.TAGS.INFO.value} 開始 online Calibration (pointer-based)")
             global_value.unity_marker_string_calibration = ""  # 清空字串
+            if config.FINETUNE_GATE == "sprt" and global_value.run_mode:  # 舊版 Unity (沒有 MODE) 等 calibration done，照舊
+                game.sprt_ticker.tick(game)
+            else:
+                print(f"\n{config.TAGS.INFO.value} 開始 online Calibration (pointer-based)")
+                # 使用 pointer-based 讀取，只讀取新增的 CSV/LOG 資料
+                game.saveDataAsPtFromPointer()
 
-            # 使用 pointer-based 讀取，只讀取新增的 CSV/LOG 資料
-            game.saveDataAsPtFromPointer()
+                game.ft_pipeline.run_calibration()
+                game.dump_predictions()
 
-            game.ft_pipeline.run_calibration()
-            game.dump_predictions()
-
-            # game.eeg_predictor.end_predict_eeg_thread()
-            game.swap_in_new_models()
+                # game.eeg_predictor.end_predict_eeg_thread()
+                game.swap_in_new_models()
 
 
 class Game:
@@ -223,6 +228,7 @@ class Game:
         global_value.broadcast_model = global_value.live_model
 
         self.ft_pipeline = EEGFineTunePipeline(tcp_server=tcp_server)
+        self.sprt_ticker = SprtTicker()  # finetune_gate = "sprt" 時每個 trial 用
         self.train_pipeline = EEGTrainingPipeline(tcp_server=tcp_server)
         self.pre_state = ""
         # ---- Pointer-based 檔案讀取指標 ----
@@ -341,9 +347,13 @@ class Game:
         trials, newLogPointer, newLogLineCount = readLogFromPointer(
             logPath, self.logLinePointer
         )
-        if newLogLineCount < 7:
+        if config.FINETUNE_GATE == "sprt" and global_value.run_mode:  # SPRT 可能只存 1 個 trial (一個 trial 約 3 行)，至少要有一個完整 trial
+            too_short = not any('start' in t and 'end' in t for t in trials.values())
+        else:
+            too_short = newLogLineCount < 7
+        if too_short:
             print(f"{config.TAGS.INFO.value} [DEBUG] saveDataAsPtFromPointer: "
-                  f"新 LOG 行數 {newLogLineCount} < 7，略過儲存")
+                  f"新 LOG 行數 {newLogLineCount}，沒有足夠的完整 trial，略過儲存")
             return
 
         # 3. 使用 pointer 讀取 CSV 新資料

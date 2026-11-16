@@ -48,6 +48,11 @@
     "switch_streak": 2,
     "finetune_acc_threshold": 0.75,
     "vote_offset_s": 4.25,
-    "swap_guard_s": 1.5
+    "swap_guard_s": 1.5,
+    "finetune_gate": "sprt",
+    "sprt_p0": 0.5,
+    "sprt_p1": 0.75,
+    "sprt_alpha": 0.05,
+    "sprt_beta": 0.2
   }
 }
