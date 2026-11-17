@@ -303,7 +303,7 @@ main loop 每 1 秒檢查一次旗標：
 ```
 - 分數在每個 run 開始、以及該模型微調完成後歸零；新權重載入之前投票的 trial 記為 `stale`，不算進新模型。
 - live 模型切換 (`--live_model auto`) 仍然只在 4-trial block 結束時，用這 4 個 trial 的分數判斷。
-- 參數 `sprt_p0` / `sprt_p1` / `sprt_alpha` / `sprt_beta` (預設 0.5 / 0.75 / 0.05 / 0.2)：最快 3 個 trial 連錯就微調、7 個連對判定夠好；兩條線之間正確率約 63% 時分數不會往任何一邊走。收集資料後要重新檢查 (`docs/known_issues.md` M5)。
+- 參數 `sprt_p0` / `sprt_p1` / `sprt_alpha` / `sprt_beta` (預設 0.65 / 0.85 / 0.05 / 0.2)：對 +0.268、錯 −0.847；分數從 0 開始時，2 個 trial 連錯就微調、11 個連對判定夠好；正確率約 76% 時分數不會往任何一邊走。選 76% 是因為 F2 反事實分析：run 正確率低於 0.75 時微調平均 +2.6 pp，0.80 以上約 0 (2026-11-17 之前是 0.5 / 0.75，約 63%，微調太少)。收集資料後要重新檢查 (`docs/known_issues.md` M5)。
 - 離線比較：`python/analysis/sprt_gate_replay.py` (輸出 `python/analysis/results/sprt_gate_replay/`)。
 - **失敗權重 (每個模型各自)**：失敗的 trial 在訓練與驗證 loss 裡權重 ×2。`success_cut_count` (`game_settings`，新 log 為 1，舊資料為 5)：有 WRONG_CUT 或 CUT 數不足就是失敗。當時送預測的模型沿用 Unity 的結果，另一個模型的失敗 = 它重算的投票是錯的。`data_process_np.py`、`else/preprocessing/create_MInp.py` 規則相同。
 

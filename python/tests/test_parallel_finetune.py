@@ -1091,7 +1091,7 @@ def test_sprt_real_save_keeps_a_single_trial():
 def test_sprt_config_keys_read():
     adapt = config.JSON_CONFIG.get("online_adaptation", {})
     assert adapt.get("finetune_gate") == "sprt" and config.FINETUNE_GATE == "sprt"
-    assert (config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA) == (0.5, 0.75, 0.05, 0.2)
+    assert (config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA) == (0.65, 0.85, 0.05, 0.2)
 
 
 def test_tcp_watchdog_waiting_then_silent_then_lost():

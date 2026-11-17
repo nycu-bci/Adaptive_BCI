@@ -2,6 +2,19 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-11-17 (online: SPRT parameters 0.65 / 0.85)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` 39/39, `test_sprt_gate.py` 8/8.
+
+- **`sprt_p0` / `sprt_p1`** 0.5 / 0.75 → 0.65 / 0.85 in `python/config.json` (α, β unchanged).
+  - Steps: +0.268 / −0.847 (were +0.405 / −0.693).
+  - Break-even accuracy: 76% (was 63%).
+  - From a score of 0: 2 wrong trials in a row finetune (was 3); 11 correct in a row call "good" (was 7).
+- **Why:** F2 counterfactuals, sub01–05 pooled, 328 normal blocks. A finetune improves the next 48 trials by +2.6 pp on average when the run accuracy is below 0.75, and by +0.3 pp at 0.80 or above. Set B's break-even (63%) left most models in the 0.65–0.75 range alone.
+- **Replay** ([`sprt_gate_replay.py`](../python/analysis/sprt_gate_replay.py), sub01–05 ses1): 80 finetunes (A 39, B 41), up from 40 (A 20, B 20); the block gate fired 166.
+- **Simulation** (48-trial runs at fixed accuracy): 4.4 finetunes per run at 0.6 accuracy and 0.11 at 0.9; the block gate fires 9.3 and 0.14.
+- **Defaults:** the `config.py` fallbacks now match these values. The replay's `--p0` / `--p1` / `--alpha` / `--beta` defaults are read from `config.json`.
+
 ## 2026-11-16 (online: Wald SPRT finetune gate)
 
 Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` 39/39, `test_sprt_gate.py` 8/8, `test_f2.py` 10/10, `test_session_log.py` 2/2.

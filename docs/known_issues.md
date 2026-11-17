@@ -164,9 +164,18 @@ Issues of the A/B online system. Moved here from `docs/plan_ab_online_scoring_ga
 - **Effect:** no "Waiting for Unity connection" or "Connection to unity lost" warnings in simulated-EEG tests.
 - **Fix idea:** also start the watchdog when simulated EEG starts.
 
-### M5. SPRT finetune gate parameters chosen before any SPRT data (Medium, added 2026-11-16)
-- **What:** the default `finetune_gate = "sprt"` uses p0 = 0.5, p1 = 0.75, α = 0.05, β = 0.2 (`online_adaptation` in `python/config.json`). They were picked from a simulation with fixed model accuracy, before any session ran with the SPRT gate.
-- **Effect:** on the recorded sessions (sub01–05 ses1, `python/analysis/sprt_gate_replay.py`) the SPRT gate would fire 40 finetunes (A 20, B 20) where the block gate fired 166 (A 88, B 78). Fewer finetunes driven by noise, but also fewer chances to adapt. Whether that helps or hurts accuracy is not known.
+### M5. SPRT finetune gate parameters chosen before any SPRT data (Medium, added 2026-11-16, updated 2026-11-17)
+- **What:** the default `finetune_gate = "sprt"` uses p0 = 0.65, p1 = 0.85, α = 0.05, β = 0.2 (`online_adaptation` in `python/config.json`; 0.5 / 0.75 until 2026-11-17). No session has run with the SPRT gate yet. The values come only from recorded block-gate data:
+  - a simulation with fixed model accuracy;
+  - a replay of the recorded sessions;
+  - the F2 finetune effect by model accuracy: it helps below about 0.75 and is about 0 at 0.80 or above.
+- **Effect:**
+  - **Replay** (sub01–05 ses1, `python/analysis/sprt_gate_replay.py`): the SPRT gate would fire 80 finetunes (A 39, B 41) where the block gate fired 166 (A 88, B 78).
+  - **Same blocks, F2 counterfactuals:**
+    - SPRT finetunes help about as much as block-gate finetunes: +2.6 against +2.5 pp on the next 48 trials.
+    - They are no more selective: 60% against 62% of fires help.
+    - They catch fewer of the blocks where a finetune would help: 19% against 53%.
+  - **Limit:** the replay keeps the recorded models, so it can't show the chained effect of finetuning at different times. Whether the SPRT gate helps or hurts online accuracy is not known.
 - **Next step:** after the SPRT data collection, review the parameters with `run{N}/sprt_trials.csv` and `ab_blocks.csv` (trigger, sprt_A, sprt_B): how often each model crossed each line, accuracy after SPRT finetunes vs the F2 results for the block gate.
 
 ### L8. No scoring in Static runs; `unity/` (VR) copy not updated (Low, scope)

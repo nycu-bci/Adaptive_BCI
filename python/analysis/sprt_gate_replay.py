@@ -13,6 +13,7 @@ differ slightly from the logged ft_A / ft_B.
 import argparse
 import csv
 import glob
+import json
 import os
 import sys
 
@@ -64,13 +65,21 @@ def logged_finetunes(run_dir, model):
     return out
 
 
+def config_sprt():
+    """SPRT parameters of python/config.json (online_adaptation), so the replay defaults follow the live gate."""
+    with open(os.path.join(PY_DIR, "config.json"), encoding="utf-8") as f:
+        adapt = json.load(f).get("online_adaptation", {})
+    return {k: float(adapt.get(f"sprt_{k}", d)) for k, d in (("p0", 0.65), ("p1", 0.85), ("alpha", 0.05), ("beta", 0.2))}
+
+
 def main():
+    cfg = config_sprt()
     ap = argparse.ArgumentParser()
     ap.add_argument("--sessions", default="", help="comma list like sub01/ses1; default: every session with ab_blocks.csv")
-    ap.add_argument("--p0", type=float, default=0.5)
-    ap.add_argument("--p1", type=float, default=0.75)
-    ap.add_argument("--alpha", type=float, default=0.05)
-    ap.add_argument("--beta", type=float, default=0.2)
+    ap.add_argument("--p0", type=float, default=cfg["p0"])
+    ap.add_argument("--p1", type=float, default=cfg["p1"])
+    ap.add_argument("--alpha", type=float, default=cfg["alpha"])
+    ap.add_argument("--beta", type=float, default=cfg["beta"])
     ap.add_argument("--out", default=os.path.join(PY_DIR, "analysis", "results", "sprt_gate_replay"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)

@@ -112,8 +112,8 @@ VOTE_OFFSET_S = float(adapt_cfg.get("vote_offset_s", 4.25))  # START 到 Unity �
 SWAP_GUARD_S = float(adapt_cfg.get("swap_guard_s", 1.5))  # 投票前多久開始不換新權重
 SWITCH_STREAK = max(1, int(adapt_cfg.get("switch_streak", 2)))  # --live_model auto：另一個模型連續幾個 block 的 trial accuracy 嚴格較高才切換
 FINETUNE_GATE = str(adapt_cfg.get("finetune_gate", "block")).lower()  # "sprt"：每個 trial 的 Wald SPRT 決定微調；"block"：舊的每 4 trial gate
-SPRT_P0 = float(adapt_cfg.get("sprt_p0", 0.5))  # SPRT H0 (差) 的正確率
-SPRT_P1 = float(adapt_cfg.get("sprt_p1", 0.75))  # SPRT H1 (夠好) 的正確率
+SPRT_P0 = float(adapt_cfg.get("sprt_p0", 0.65))  # SPRT H0 (差) 的正確率
+SPRT_P1 = float(adapt_cfg.get("sprt_p1", 0.85))  # SPRT H1 (夠好) 的正確率
 SPRT_ALPHA = float(adapt_cfg.get("sprt_alpha", 0.05))  # 差的模型被判「好」(該微調卻沒微調) 的機率
 SPRT_BETA = float(adapt_cfg.get("sprt_beta", 0.2))  # 好的模型被判「差」(不需要卻微調) 的機率
 
