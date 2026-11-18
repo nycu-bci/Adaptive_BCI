@@ -157,3 +157,7 @@ python/nasa_tlx_charts
 # Generated analysis outputs (figures, csv, cache)
 # --------------------------------------------------------------
 python/analysis/results/
+# Exceptions: Unity materials (the *.mat rule above is for MATLAB data) and the base model A shared with collaborators
+!unity*/Assets/**/*.mat
+!python/main/EEG/checkpoint_main/cA_000.pth
+!unity*/Assets/**/env/
