@@ -556,13 +556,13 @@ def fig_runs(sessions, path, subject):
 
 
 def fig_timeline(sessions, cf, path, subject):
-    """Per run: each model's online result per trial (filled = right, grey = wrong, as scored online), finetunes above
-    the row (filled triangle), where the other gate would have fired below the row (hollow triangle)."""
+    """Per run: each model's online result per trial (filled = right, grey = wrong, as scored online) and its finetunes
+    (triangle above the row). Where the other gate would have fired is in summary.txt / fires.csv, not drawn."""
     from matplotlib.lines import Line2D
     rows = [(s, r) for s in sessions for r in s["runs"]]
-    h = 1.6 * len(rows) + 2.0
+    h = 1.3 * len(rows) + 2.0
     fig, axes = plt.subplots(len(rows), 1, figsize=(11, h), squeeze=False, sharex=True)
-    ypos = {"A": 1.9, "B": 0.0}
+    ypos = {"A": 1.0, "B": 0.0}
     for ax, (sess, run) in zip(axes[:, 0], rows):
         n = len(run["trials"])
         for b in range(BLOCK, n, BLOCK):
@@ -576,13 +576,11 @@ def fig_timeline(sessions, cf, path, subject):
             ax.scatter(wrong, [y] * len(wrong), marker="s", s=34, color=NEUTRAL_DARK, lw=0, zorder=2)
             for f in fires(run, m):
                 ax.plot(f["after"] + 0.5, y + 0.42, "v", color=MODEL_COLOR[m], ms=7, zorder=3)
-            for i in cf.get((sess["name"], run["name"], m), []):
-                ax.plot(i + 0.5, y - 0.42, "^", color=MODEL_COLOR[m], ms=7, mfc=SURFACE, mew=1.3, zorder=3)
         live = max(MODELS, key=lambda m: sum(t["live"] == m for t in run["trials"]))
         acc = {m: accuracy(run["trials"], m)[0] for m in MODELS}
         ax.text(1.008, 0.5, f"{sess['name']} {run['name']}\nA {acc['A'] * 100:.0f}%  B {acc['B'] * 100:.0f}%\nlive {live}",
                 transform=ax.transAxes, fontsize=8.5, color=INK2, va="center")
-        ax.set_ylim(-0.75, 2.65)
+        ax.set_ylim(-0.4, 1.65)
         ax.set_yticks([ypos[m] for m in MODELS], [f"{m} ({sess['gates'][m]})" for m in MODELS], fontsize=8.5)
         ax.tick_params(axis="y", length=0)
         ax.grid(False)
@@ -593,12 +591,10 @@ def fig_timeline(sessions, cf, path, subject):
     handles = [Line2D([], [], ls="", marker="s", ms=7, color=MODEL_COLOR["A"], label="A right"),
                Line2D([], [], ls="", marker="s", ms=7, color=MODEL_COLOR["B"], label="B right"),
                Line2D([], [], ls="", marker="s", ms=7, color=NEUTRAL_DARK, label="wrong"),
-               Line2D([], [], ls="", marker="v", ms=7, color=INK2, label="finetune (after this trial)"),
-               Line2D([], [], ls="", marker="^", ms=7, color=INK2, mfc=SURFACE, mew=1.3, label="other gate would fire")]
-    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 1 - 1.45 / h), ncol=5, frameon=False, fontsize=8.5)
+               Line2D([], [], ls="", marker="v", ms=7, color=INK2, label="finetune (after this trial)")]
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 1 - 1.45 / h), ncol=4, frameon=False, fontsize=8.5)
     header(fig, f"sub{subject}: online trial results and finetune firing times",
-           "each square = one trial as scored online (live model: Unity's cut; background model: its replayed vote)\n"
-           "hollow triangles: block model = SPRT replayed on its trials; SPRT model = block rule replayed")
+           "each square = one trial as scored online (live model: Unity's cut; background model: its replayed vote)")
     fig.subplots_adjust(top=1 - 1.9 / h, left=0.09, right=0.9, hspace=0.35)
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -704,7 +700,6 @@ def session_tfr(sess, cache_dir, reject_uv):
 
 def fig_tfr(psd, freqs, centres, counts, title, path):
     """Rows: left hand, right hand (10 log10 PSD, dB) and left - right (dB difference); columns: TFR_CH."""
-    from matplotlib.colors import TwoSlopeNorm
     db = {lab: 10 * np.log10(psd[lab]) for lab in psd}
     lo, hi = np.percentile(np.concatenate([db[1].ravel(), db[0].ravel()]), [2, 98])
     diff = db[1] - db[0]
@@ -716,14 +711,14 @@ def fig_tfr(psd, freqs, centres, counts, title, path):
             im = axes[i, j].imshow(db[lab][j], aspect="auto", origin="lower", cmap="viridis", vmin=lo, vmax=hi, extent=ext,
                                    interpolation="bilinear")
             axes[i, j].set_title(f"{c}: {name}", fontsize=10)
-        imd = axes[2, j].imshow(diff[j], aspect="auto", origin="lower", cmap="RdBu_r",
-                                norm=TwoSlopeNorm(vmin=-dmax, vcenter=0.0, vmax=dmax), extent=ext, interpolation="bilinear")
+        imd = axes[2, j].imshow(diff[j], aspect="auto", origin="lower", cmap="viridis", vmin=-dmax, vmax=dmax, extent=ext,
+                                interpolation="bilinear")
         axes[2, j].set_title(f"{c}: left - right", fontsize=10)
         for i in range(3):
             ax = axes[i, j]
-            ax.axvline(0.0, color="white" if i < 2 else INK, lw=0.8)
+            ax.axvline(0.0, color="white", lw=0.8)
             for f0 in (BANDS["mu"][0], BANDS["mu"][1], BANDS["beta"][1]):
-                ax.axhline(f0, color="white" if i < 2 else INK2, lw=0.6, ls=":")
+                ax.axhline(f0, color="white", lw=0.6, ls=":")
             ax.grid(False)
     for ax in axes[-1]:
         ax.set_xlabel("time from START (s), window centre")
@@ -731,8 +726,8 @@ def fig_tfr(psd, freqs, centres, counts, title, path):
         ax.set_ylabel("frequency (Hz)")
     header(fig, f"{title}: time-frequency PSD (Welch)",
            f"{TFR_WIN_S:g} s windows every {TFR_STEP_S * 1000:g} ms, Welch {TFR_NPERSEG / FS:g} s segments, CAR; trial average, "
-           "no baseline; dotted = 8 / 13 / 30 Hz\n"
-           "left - right (dB): expected blue at C4 (less power for left-hand MI) and red at C3")
+           "no baseline; mean over all of the session's trials of each hand; dotted = 8 / 13 / 30 Hz\n"
+           "left - right (dB): expected low (dark) at C4, less power for left-hand MI, and high (bright) at C3")
     fig.subplots_adjust(top=0.87, right=0.87, hspace=0.3)
     fig.colorbar(im, cax=fig.add_axes([0.89, 0.42, 0.013, 0.4]), label="PSD (dB, uV^2/Hz)")
     fig.colorbar(imd, cax=fig.add_axes([0.89, 0.1, 0.013, 0.22]), label="left - right (dB)")
@@ -761,7 +756,8 @@ def continuous_welch(y, fs=FS, win=SPEC_WIN_S, step=SPEC_STEP_S, nperseg=SPEC_NP
 
 
 def session_spectrogram(sess, cache_dir):
-    """-> list of runs {name, t (minutes since the session's first sample), freqs, psd (len(TFR_CH), F, T), trials (start, end) minutes}."""
+    """-> list of runs {name, t (minutes of trial time), freqs, psd (len(TFR_CH), F, T), span (start, end) minutes}.
+    Each run is cropped to its first START .. last END (lobby / setup removed) and placed after the previous run."""
     import mne
     from scipy.signal import detrend
     from errp_analysis import load_run, CH
@@ -776,10 +772,15 @@ def session_spectrogram(sess, cache_dir):
         psd, freqs, centres = continuous_welch(y)
         if psd is None:
             continue
-        abs0 = r["rec_epoch"] + r["ts"][0]
-        t0 = abs0 if t0 is None else t0
-        out.append({"name": run["name"], "t": (abs0 + centres - t0) / 60.0, "freqs": freqs, "psd": psd,
-                    "trials": [((t["start"] - t0) / 60.0, (t["end"] - t0) / 60.0) for t in run["trials"]]})
+        abs_c = r["rec_epoch"] + r["ts"][0] + centres                       # absolute window centres
+        first, last = run["trials"][0]["start"], run["trials"][-1]["end"]
+        keep = (abs_c >= first) & (abs_c <= last)                              # trials only: lobby / setup cut out
+        if not keep.any():
+            continue
+        t0 = 0.0 if t0 is None else t0
+        t = (abs_c[keep] - first) / 60.0 + t0
+        out.append({"name": run["name"], "t": t, "freqs": freqs, "psd": psd[..., keep], "span": (t0, t0 + (last - first) / 60.0)})
+        t0 = out[-1]["span"][1]
     return out
 
 
@@ -791,20 +792,21 @@ def fig_session_spectrogram(runs, title, path):
         ax = axes[i, 0]
         for r, d in zip(runs, db):
             im = ax.pcolormesh(r["t"], r["freqs"], d[i], cmap="viridis", vmin=lo, vmax=hi, shading="nearest", rasterized=True)
-            if r["trials"]:
-                s, e = r["trials"][0][0], r["trials"][-1][1]
-                ax.plot([s, e], [r["freqs"][-1] + 1.2] * 2, color=INK2, lw=3, solid_capstyle="butt", clip_on=False)
-                if i == 0:
-                    ax.text((s + e) / 2, r["freqs"][-1] + 2.5, r["name"], ha="center", va="bottom", fontsize=9, color=INK2)
+            s, e = r["span"]
+            if s > 0:
+                ax.axvline(s, color="white", lw=1.5)
+            if i == 0:
+                ax.text((s + e) / 2, 1.02, r["name"], transform=ax.get_xaxis_transform(), ha="center", va="bottom",
+                        fontsize=9, color=INK2)
         for f0 in (BANDS["mu"][0], BANDS["mu"][1], BANDS["beta"][1]):
             ax.axhline(f0, color="white", lw=0.6, ls=":")
         ax.set_ylim(runs[0]["freqs"][0], runs[0]["freqs"][-1])
         ax.set_ylabel(f"{c}\nfrequency (Hz)")
         ax.grid(False)
-    axes[-1, 0].set_xlabel("time since the start of the session's first recording (min)")
+    axes[-1, 0].set_xlabel("trial time (min): each run from its first START to its last END, runs placed side by side")
     header(fig, f"{title}: spectrogram of the whole session",
            f"Welch PSD, {SPEC_WIN_S:g} s windows every {SPEC_STEP_S:g} s ({SPEC_NPERSEG / FS:g} s segments), CAR; "
-           "grey bar above = the run's trials (outside it: lobby / setup, recorded but no trials); dotted = 8 / 13 / 30 Hz")
+           "lobby / setup time removed; white lines = run boundaries; dotted = 8 / 13 / 30 Hz")
     fig.subplots_adjust(top=1 - 1.5 / (2.6 * len(TFR_CH) + 1.6), right=0.88, hspace=0.25)
     fig.colorbar(im, cax=fig.add_axes([0.9, 0.25, 0.012, 0.5]), label="PSD (dB, uV^2/Hz)")
     fig.savefig(path, dpi=150)

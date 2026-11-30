@@ -38,8 +38,10 @@ Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_onli
 - **Whole-session spectrogram** `spectrogram_ses{N}.png`:
   - C3 / Cz / C4 over each session's full recording, run after run;
   - Welch PSD, 2 s windows every 1 s, 1 s segments (1 Hz bins), CAR, in dB;
-  - a bar marks each run's trials.
+  - lobby / setup time removed: each run is cropped to its first START .. last END, runs side by side, white lines at run boundaries.
   - Tests 15/15.
+- **Trial-locked PSD:** the left − right row also uses viridis.
+- **Firing timeline:** the hollow "other gate would fire" triangles are removed; they're still in `summary.txt` and `fires.csv`.
 
 ## 2026-11-30 (online: a separate finetune gate for each model)
 
