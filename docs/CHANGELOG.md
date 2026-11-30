@@ -30,7 +30,11 @@ Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_onli
   - rows: left hand / right hand / left − right;
   - same baseline method and trial rejection as the ERD.
 - **Captions:** the baseline description is removed from the channel × time and topomap figures; it stays in `summary.txt`.
-- **Saliency topomap colormap:** viridis (`SAL_CMAP`). Tests 14/14.
+- **Time-frequency figure is now Welch PSD, with no ERD / baseline.**
+  - 1 s windows every 100 ms; Welch with 0.5 s segments (2 Hz bins); CAR; trials averaged.
+  - Shown in dB for each hand, plus a left − right row in dB.
+- **ERD channel × time:** the smoothing / colour caption is removed.
+- **Saliency topomap:** white→red (`Reds`), values in % (each channel's share of the model's total |gradient|; each map sums to 100%). Tests 14/14.
 
 ## 2026-11-30 (online: a separate finetune gate for each model)
 

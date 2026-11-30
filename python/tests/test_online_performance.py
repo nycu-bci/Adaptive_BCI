@@ -233,7 +233,7 @@ def test_session_checkpoints_start_and_last_by_number():
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_tfr_power_epochs_finds_the_frequency_and_time_of_a_burst():
+def test_welch_tf_finds_the_frequency_and_time_of_a_burst():
     fs, dur = op.FS, 40.0
     ts = np.arange(int(dur * fs)) / fs
     rng = np.random.default_rng(1)
@@ -242,12 +242,13 @@ def test_tfr_power_epochs_finds_the_frequency_and_time_of_a_burst():
     for s in starts:                                                  # 20 Hz burst on channel 3 from 1 to 2 s after START
         m = (ts >= s + 1.0) & (ts <= s + 2.0)
         x[m, 3] += 15.0 * np.sin(2 * np.pi * 20 * ts[m])
-    p, times, ok = op.tfr_power_epochs(x, ts, starts, [3, 10])
-    assert p.shape[:3] == (len(starts), 2, len(op.TFR_FREQS)) and len(ok) == len(starts)
-    assert abs(times[0] - op.EPOCH[0]) < 1e-9 and abs(times[-1] - op.EPOCH[1]) < 0.011
+    p, freqs, centres, ok = op.welch_tf_epochs(x, ts, starts, [3, 10])
+    assert p.shape[:2] == (len(starts), 2) and p.shape[2] == len(freqs) and p.shape[3] == len(centres) and len(ok) == len(starts)
+    assert abs(centres[0] - op.EPOCH[0]) < 1e-9 and abs(centres[-1] - op.EPOCH[1]) < 1e-9 and freqs[-1] <= op.TFR_FMAX
+    assert abs(freqs[1] - freqs[0] - 2.0) < 1e-9                       # 0.5 s Welch segments -> 2 Hz bins
     m = p[:, 0].mean(axis=0)
     f_i, t_i = np.unravel_index(np.argmax(m), m.shape)
-    assert abs(op.TFR_FREQS[f_i] - 20) <= 1 and 1.0 <= times[t_i] <= 2.0, (op.TFR_FREQS[f_i], times[t_i])
+    assert abs(freqs[f_i] - 20) <= 1 and 1.0 <= centres[t_i] <= 2.0, (freqs[f_i], centres[t_i])
     assert m.max() > 10 * p[:, 1].mean(axis=0).max()                  # channel 10 has no burst
 
 
