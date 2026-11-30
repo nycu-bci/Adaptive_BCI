@@ -15,6 +15,9 @@ give accuracy only):
   5. accuracy per run across the sessions
   6. ERD (mu 8-13 Hz, beta 13-30 Hz) per session and class: channel x time maps and topomaps (task 0.5-3.0 s after START
      vs baseline -1.5 to -0.5 s before START, common average reference, power from the Hilbert envelope)
+  7. saliency (SmoothGrad, true class) of the starting checkpoint and each model's last checkpoint of the session, on the
+     same 1 s windows (every 100 ms from START + 1 s to the vote, preprocessed as online): topomaps (all / left / right,
+     change vs start), saliency spectrum, region and band shares, top channels, offline window accuracy
 
 Scoring per trial is the online rule: the live model by Unity's result (WRONG_CUT = wrong, else CUT = right), the
 background model by its replayed vote in the END line (MODEL_PREDICTION A= / B= vs LABEL). Label 1 = left hand, 0 = right.
@@ -325,6 +328,180 @@ def flag_channels(base_power, ch, ratio=BAD_RATIO):
     return [(ch[i], base_power[i] / med) for i in np.argsort(-base_power) if base_power[i] > ratio * med or base_power[i] < med / ratio]
 
 
+# ---------------- 7. saliency ----------------
+SAL_FIRST_S = 1.0       # first window ends 1 s after START (a full 1 s window inside the trial)
+SAL_STEP_S = 0.1        # one window per 100 ms, the LSL chunk the live buffer advances by
+SAL_NT_SAMPLES = 5
+SAL_NOISE = 0.15        # SmoothGrad noise sd, as a fraction of the batch's input sd
+SAL_FREQ = (0.5, 45.0)  # spectrum range used for the band shares (input is band-passed 1-40 Hz)
+SAL_BANDS = {"<4 Hz": (0.5, 4.0), "4-8 Hz": (4.0, 8.0), "mu 8-13": (8.0, 13.0), "beta 13-30": (13.0, 30.0), ">30 Hz": (30.0, 45.0)}
+REGIONS = {"motor": ["FC3", "FCz", "FC4", "C3", "Cz", "C4", "CP3", "CPz", "CP4"],
+           "frontal": ["Fp1", "Fp2", "AF3", "AF4", "F3", "Fz", "F4"],
+           "parieto-occipital": ["P3", "Pz", "P4", "O1", "Oz", "O2"]}
+
+
+def window_ends(trial, first=SAL_FIRST_S, step=SAL_STEP_S):
+    """Absolute end times of the 1 s windows the online model scores before the vote: START + first ... vote."""
+    stop = trial["vote"] or (trial["start"] + 3.0)
+    n = int(np.floor((stop - trial["start"] - first) / step + 1e-9)) + 1
+    return [trial["start"] + first + k * step for k in range(max(n, 0))]
+
+
+def session_windows(sess, cache_dir, length=FS):
+    """-> (windows (N, 32, length) raw uV float32, labels (N,), trial keys) for every labelled trial of the session."""
+    from errp_analysis import load_run
+    xs, ys, keys = [], [], []
+    for run in sess["runs"]:
+        r = load_run(run["dir"], cache_dir)
+        if r is None:
+            continue
+        for k, t in enumerate(run["trials"]):
+            if t["label"] not in CLASSES:
+                continue
+            for end in window_ends(t):
+                i = int(np.searchsorted(r["ts"], end - r["rec_epoch"]))
+                if i - length < 0 or i > len(r["ts"]):
+                    continue
+                xs.append(r["data"][i - length:i].T.astype(np.float32))
+                ys.append(t["label"])
+                keys.append((run["name"], k))
+    if not xs:
+        return None
+    return np.stack(xs), np.array(ys), keys
+
+
+def compute_saliency(model, x, labels, fs=FS, batch=256, nt_samples=SAL_NT_SAMPLES, noise=SAL_NOISE, device=None):
+    """SmoothGrad of the true class's output w.r.t. the preprocessed input x (N, ch, S).
+    -> {spatial: {label: (ch,)} mean |saliency| per channel, normalised to sum 1; psd: (F,) Welch PSD of the signed
+    saliency summed over channels, freqs: (F,), acc: window accuracy}."""
+    import torch
+    from captum.attr import NoiseTunnel, Saliency
+    from scipy.signal import welch
+    device = device or next(model.parameters()).device
+    nt = NoiseTunnel(Saliency(model))
+    sp = {lab: np.zeros(x.shape[1]) for lab in CLASSES}
+    cnt = {lab: 0 for lab in CLASSES}
+    psd, freqs, correct = None, None, 0
+    for s in range(0, len(x), batch):
+        xb = torch.from_numpy(np.ascontiguousarray(x[s:s + batch])).float().to(device)
+        yb = torch.from_numpy(np.asarray(labels[s:s + batch])).long().to(device)
+        with torch.no_grad():
+            correct += int((model(xb).argmax(dim=1) == yb).sum())
+        g = nt.attribute(xb, target=yb, nt_type="smoothgrad", nt_samples=nt_samples,
+                         stdevs=float(xb.std()) * noise, abs=False).detach().cpu().numpy()
+        for lab in CLASSES:
+            m = np.asarray(labels[s:s + batch]) == lab
+            sp[lab] += np.abs(g[m]).mean(axis=2).sum(axis=0)
+            cnt[lab] += int(m.sum())
+        f, p = welch(g, fs=fs, nperseg=min(250, g.shape[-1]), axis=-1)
+        p = p.sum(axis=(0, 1))
+        psd, freqs = (p if psd is None else psd + p), f
+    spatial = {}
+    for lab in CLASSES:
+        v = sp[lab] / max(cnt[lab], 1)
+        spatial[lab] = v / v.sum() if v.sum() else v
+    both = sp[0] + sp[1]
+    spatial["all"] = both / both.sum() if both.sum() else both
+    return {"spatial": spatial, "psd": psd / len(x), "freqs": freqs, "acc": correct / len(x), "n": len(x)}
+
+
+def band_shares(freqs, psd, bands=SAL_BANDS, rng=SAL_FREQ):
+    m = (freqs >= rng[0]) & (freqs <= rng[1])
+    tot = psd[m].sum()
+    return {b: psd[(freqs >= lo) & (freqs < hi)].sum() / tot for b, (lo, hi) in bands.items()}
+
+
+def region_shares(spatial, ch):
+    return {r: float(sum(spatial[ch.index(c)] for c in cs if c in ch)) for r, cs in REGIONS.items()}
+
+
+def session_checkpoints(sess):
+    """{label: path}: the starting checkpoint (run_config.json) and each model's last checkpoint in the session folder."""
+    out = {}
+    start = sess["config"].get("checkpoints", {})
+    if start.get("A"):
+        out["start"] = start["A"]
+    ck = os.path.join(sess["dir"], "checkpoints")
+    for m in MODELS:
+        files = sorted(glob.glob(os.path.join(ck, f"c{m}_*.pth")), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0))
+        if files:
+            out[f"final {m}"] = files[-1]
+    return out
+
+
+def session_saliency(sess, cache_dir):
+    """-> (results {label: dict}, ch names, checkpoint paths) or None. Same windows for every model."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cut_compare"))
+    from common import load_model, preprocess_windows
+    from errp_analysis import CH
+    w = session_windows(sess, cache_dir)
+    if w is None:
+        return None
+    windows, labels, _ = w
+    ckpts = session_checkpoints(sess)
+    res, ch = {}, None
+    for name, path in ckpts.items():
+        if not os.path.exists(path):
+            continue
+        model, pos = load_model(path)
+        x = preprocess_windows(windows.astype(np.float64), pos)
+        res[name] = compute_saliency(model, x, labels)
+        ch = [CH[i] for i in pos]
+    return res, ch, ckpts
+
+
+def fig_saliency(res, ch, ckpts, title, path_topo, path_spec):
+    import mne
+    info = mne.create_info(ch, FS, "eeg")
+    info.set_montage(mne.channels.make_standard_montage("standard_1020"), on_missing="ignore")
+    names = [n for n in ("start", "final A", "final B") if n in res]
+    diffs = [n for n in ("final A", "final B") if n in res and "start" in res]
+    vmax = max(res[n]["spatial"][k].max() for n in names for k in ("all", 0, 1))
+    dmax = max([np.abs(res[n]["spatial"]["all"] - res["start"]["spatial"]["all"]).max() for n in diffs] or [1e-9])
+    ncol = len(names) + len(diffs)
+    fig, axes = plt.subplots(3, ncol, figsize=(2.6 * ncol + 1.2, 8.4), squeeze=False)
+    for j, n in enumerate(names):
+        for i, (k, lab) in enumerate((("all", "both hands"), (1, "left hand"), (0, "right hand"))):
+            im, _ = mne.viz.plot_topomap(res[n]["spatial"][k], info, axes=axes[i, j], show=False, cmap="Purples",
+                                         vlim=(0, vmax), contours=0)
+            axes[i, j].set_title(f"{n} ({os.path.basename(ckpts[n])})\n{lab}, acc {res[n]['acc'] * 100:.0f}%" if i == 0
+                                 else lab, fontsize=9)
+    for j, n in enumerate(diffs, start=len(names)):
+        imd, _ = mne.viz.plot_topomap(res[n]["spatial"]["all"] - res["start"]["spatial"]["all"], info, axes=axes[0, j],
+                                      show=False, cmap="RdBu_r", vlim=(-dmax, dmax), contours=0)
+        axes[0, j].set_title(f"{n} - start\nboth hands", fontsize=9)
+        for i in (1, 2):
+            axes[i, j].axis("off")
+    header(fig, f"{title}: saliency (SmoothGrad, true class)",
+           "share of mean |saliency| per channel (each map sums to 1); acc = offline accuracy on the same 1 s windows "
+           "(in-sample for the final models, they were trained on these trials)\n"
+           "red / blue = more / less than the starting model")
+    fig.subplots_adjust(top=0.84, right=0.88, hspace=0.35)
+    fig.colorbar(im, cax=fig.add_axes([0.9, 0.42, 0.012, 0.3]), label="share of saliency")
+    if diffs:
+        fig.colorbar(imd, cax=fig.add_axes([0.9, 0.08, 0.012, 0.25]), label="change vs start")
+    fig.savefig(path_topo, dpi=150)
+    plt.close(fig)
+
+    colors = {"start": MUTED, "final A": MODEL_COLOR["A"], "final B": MODEL_COLOR["B"]}
+    fig, ax = plt.subplots(figsize=(9, 4.2))
+    for n in names:
+        f, p = res[n]["freqs"], res[n]["psd"]
+        m = (f >= SAL_FREQ[0]) & (f <= SAL_FREQ[1])
+        ax.plot(f[m], p[m] / p[m].sum() * 100, color=colors[n], lw=2, label=f"{n} ({os.path.basename(ckpts[n])})")
+    for b, (lo, hi) in (("mu", BANDS["mu"]), ("beta", BANDS["beta"])):
+        ax.axvspan(lo, hi, color=GRID, alpha=0.5, lw=0)
+        ax.text((lo + hi) / 2, 1.0, b, transform=ax.get_xaxis_transform(), ha="center", va="top", color=INK2, fontsize=9)
+    ax.set_xlabel("frequency (Hz)")
+    ax.set_ylabel("share of saliency power (%)")
+    ax.legend(frameon=False)
+    header(fig, f"{title}: saliency spectrum", "Welch spectrum of the signed saliency, summed over channels and windows; "
+                                              "where in frequency each model is sensitive")
+    fig.subplots_adjust(top=0.8)
+    fig.savefig(path_spec, dpi=150)
+    plt.close(fig)
+
+
 # ---------------- figures ----------------
 def rolling(oks, k=ROLL):
     out = []
@@ -446,6 +623,7 @@ def main():
     ap.add_argument("--sessions", required=True, help="comma list, e.g. 2,3")
     ap.add_argument("--out", default="")
     ap.add_argument("--no_erd", action="store_true")
+    ap.add_argument("--no_saliency", action="store_true")
     ap.add_argument("--reject_uv", type=float, default=200.0, help="ERD: drop trials whose 1-40 Hz peak-to-peak exceeds this on > 1/4 of channels; 0 = keep all")
     ap.add_argument("--threshold", type=float, default=0.75, help="block rule run-accuracy threshold for the replay")
     args = ap.parse_args()
@@ -582,6 +760,31 @@ def main():
                          f"C4 {v[0][c4]:+6.1f}  (expected: right hand -> C3 more negative, left hand -> C4 more negative)")
             fig_erd(erd, times, ch, counts, f"sub{subject} {sess['name']}",
                     os.path.join(out, f"erd_chan_time_{sess['name']}.png"), os.path.join(out, f"erd_topomap_{sess['name']}.png"))
+
+    if not args.no_saliency:
+        L.append("")
+        L.append(f"7) saliency (SmoothGrad, {SAL_NT_SAMPLES} samples, noise sd {SAL_NOISE:g} x input sd, true class): 1 s windows every "
+                 f"{SAL_STEP_S * 1000:g} ms from START + {SAL_FIRST_S:g} s to the vote, preprocessed as online; same windows for every model")
+        for sess in sessions:
+            r = session_saliency(sess, os.path.join(out, "_eeg_cache"))
+            if r is None:
+                L.append(f"   {sess['name']}: no EEG")
+                continue
+            res, ch, ckpts = r
+            for n, s in res.items():
+                reg = region_shares(s["spatial"]["all"], ch)
+                bs = band_shares(s["freqs"], s["psd"])
+                top = sorted(zip(s["spatial"]["all"], ch), reverse=True)[:5]
+                L.append(f"   {sess['name']} {n:7s} {os.path.basename(ckpts[n]):10s} acc {s['acc'] * 100:5.1f}% (n={s['n']} windows) | "
+                         + " ".join(f"{k} {v * 100:.0f}%" for k, v in reg.items()) + " | "
+                         + " ".join(f"{k} {v * 100:.0f}%" for k, v in bs.items()))
+                L.append(f"   {'':12s} top channels: " + ", ".join(f"{c} {v * 100:.1f}%" for v, c in top))
+            fig_saliency(res, ch, ckpts, f"sub{subject} {sess['name']}", os.path.join(out, f"saliency_topomap_{sess['name']}.png"),
+                         os.path.join(out, f"saliency_spectrum_{sess['name']}.png"))
+        L.append("   acc = window accuracy on this session's trials. The final checkpoints were finetuned on these same trials, so their "
+                 "acc is in-sample and overstated; only the starting model's acc is a fair test.")
+        L.append(f"   regions: " + "; ".join(f"{r} = {', '.join(c)}" for r, c in REGIONS.items()) +
+                 f" (shares of 22 channels; uniform would be {9 / 22 * 100:.0f}% / {7 / 22 * 100:.0f}% / {6 / 22 * 100:.0f}%)")
 
     with open(os.path.join(out, "summary.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")

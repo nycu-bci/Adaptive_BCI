@@ -162,6 +162,59 @@ def test_band_power_epochs_sees_a_mu_drop():
     assert abs(erd[1][2, task].mean()) < 10.0, erd[1][2, task].mean()
 
 
+def test_window_ends_cover_start_plus_1s_to_vote():
+    t = {"start": 100.0, "vote": 103.05}
+    ends = op.window_ends(t)
+    assert len(ends) == 21 and abs(ends[0] - 101.0) < 1e-9 and abs(ends[-1] - 103.0) < 1e-9
+    assert len(op.window_ends({"start": 100.0, "vote": None})) == 21      # no vote time: START + 3 s
+    assert op.window_ends({"start": 100.0, "vote": 100.5}) == []
+
+
+def test_saliency_finds_the_channel_and_frequency_a_model_reads():
+    import torch
+    fs, n_ch, s = op.FS, 6, op.FS
+    t = np.arange(s) / fs
+    w = torch.zeros(n_ch, s)
+    w[2] = torch.from_numpy(np.sin(2 * np.pi * 10 * t)).float()          # the model only reads channel 2's 10 Hz component
+
+    class Lin(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(w.clone())
+
+        def forward(self, x):
+            z = (x * self.w).sum(dim=(1, 2)) / 50.0
+            return torch.stack([-z, z], dim=1)
+
+    rng = np.random.default_rng(0)
+    labels = np.array([1, 0] * 20)
+    x = rng.standard_normal((40, n_ch, s)).astype(np.float32)
+    x[:, 2] += np.where(labels[:, None] == 1, 1.0, -1.0) * np.sin(2 * np.pi * 10 * t).astype(np.float32)
+    r = op.compute_saliency(Lin(), x, labels, batch=16, device=torch.device("cpu"))
+    assert r["acc"] == 1.0 and r["n"] == 40
+    for k in ("all", 0, 1):
+        assert abs(r["spatial"][k].sum() - 1.0) < 1e-9 and int(np.argmax(r["spatial"][k])) == 2
+    assert r["spatial"]["all"][2] > 0.9
+    assert abs(r["freqs"][np.argmax(r["psd"])] - 10.0) <= 2.0
+    assert op.band_shares(r["freqs"], r["psd"])["mu 8-13"] > 0.8
+    ch = ["FC3", "C3", "Cz", "Fp1", "Pz", "T7"]
+    sh = op.region_shares(r["spatial"]["all"], ch)
+    assert sh["motor"] > 0.9 and abs(sum(sh.values()) - (1 - r["spatial"]["all"][5])) < 1e-9
+
+
+def test_session_checkpoints_start_and_last_by_number():
+    root = tempfile.mkdtemp()
+    try:
+        ck = os.path.join(root, "checkpoints")
+        os.makedirs(ck)
+        for f in ("cA_002.pth", "cA_011.pth", "cA_009.pth", "cB_026.pth", "cB_100.pth"):
+            open(os.path.join(ck, f), "w").close()
+        got = op.session_checkpoints({"dir": root, "config": {"checkpoints": {"A": "base/cA_000.pth", "B": "base/cB_000.pth"}}})
+        assert got == {"start": "base/cA_000.pth", "final A": os.path.join(ck, "cA_011.pth"), "final B": os.path.join(ck, "cB_100.pth")}
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_session_gates_fallbacks():
     runs_blocks = [{"blocks": [{"gate_A": "block", "gate_B": "sprt"}]}]
     assert op.session_gates({}, runs_blocks) == {"A": "block", "B": "sprt"}

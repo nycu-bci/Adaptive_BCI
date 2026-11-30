@@ -15,6 +15,11 @@ Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_onli
   6. ERD, mu and beta, per class: channel × time maps and topomaps, a bad-channel flag and the most extreme channels.
 - Scoring follows the online rule: Unity's CUT / WRONG_CUT for the live model, the replayed vote for the background model. Label 1 = left hand, 0 = right hand (`NoteLogTrigger.cs`).
 - Results are saved to `python/analysis/results/online_performance/` (gitignored).
+- **Saliency (section 7, `--no_saliency` to skip):** SmoothGrad for the true class, on the starting checkpoint and each model's last checkpoint of the session.
+  - Input: the same 1 s windows for every model, every 100 ms from START + 1 s to the vote, preprocessed as online (`cut_compare/common.py`).
+  - Output: topomaps (both hands / left / right, change vs the start), the saliency spectrum, region and band shares, and the top channels.
+  - Each model's window accuracy is also reported. For the final checkpoints it is in-sample, because they were trained on these trials.
+  - Tests: `test_online_performance.py` 12/12.
 
 ## 2026-11-30 (online: a separate finetune gate for each model)
 
