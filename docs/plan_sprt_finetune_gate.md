@@ -119,6 +119,11 @@ C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_fin
    - two sessions per subject: about 23 subjects, for a 5 pp difference.
 
    As a secondary measure, compare the paired F2 decision quality (the analysis behind the table above) in every session.
+
+   **Option added 2026-11-30: one gate per model in the same session.**
+   - Set `"finetune_gate": {"A": "sprt", "B": "block"}`. A and B start from identical weights and see the same trials.
+   - Keep the live model fixed, and swap the assignment between subjects.
+   - See CHANGELOG 2026-11-30.
 3. **Review the parameters** after that data collection. Use `sprt_trials.csv`, the `ab_blocks.csv` SPRT columns and `sprt_gate_replay.py`.
 4. **`Calibration2.cs`** waits for "calibration done". This is handled: every SPRT hook runs only when Unity sends `MODE:`. Old Unity and the VR project don't send it, so they stay on the block path (CHANGELOG 2026-11-16). `TimeLogger.cs` still sends `calibration_start`, which Python ignores when `MODE:` is known.
 5. **First recorded session:** sub06/ses1 (2026-11-29), 7 complete runs with the SPRT gate. Its settings are in a reconstructed `run_config.json`.

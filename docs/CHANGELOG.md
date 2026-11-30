@@ -2,6 +2,18 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-11-30 (online: a separate finetune gate for each model)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` 44/44, `test_sprt_gate.py` 8/8, `test_run_config.py` 8/8, `test_session_log.py` 2/2. `test_f2.py` 9/10: `test_real_buffer_walk_matches_the_f1b_stream_at_fired_blocks` fails the same way without this change (offline F2 analysis, `cut_compare/common.py` `start_index`); not investigated yet.
+
+- **Why:** to compare the gates within one session, on the same trials. A and B start from the same weights (`cB_000.pth` = `cA_000.pth` since 2026-11-30; the old 32-channel random B is kept as `checkpoint_main/SCCNet_32_random.pth`) and differ only in their gate.
+- **Config:** `online_adaptation.finetune_gate` accepts `{"A": "sprt", "B": "block"}` as well as `"sprt"` / `"block"` ([`config.py`](../python/main/Utils/config.py) `parse_finetune_gates`, `gate_of`). An invalid value stops startup with an error. `FINETUNE_GATE` is `"sprt"` if any model uses SPRT, so the hooks in `game_state.py` and `UnityMarkerReader.py` are unchanged; both `"block"` = the old path.
+- **Block model under the trial-by-trial path** ([`sprt_finetune.py`](../python/main/EEG/sprt_finetune.py) `_block_gates`): decided at each 4-trial block end with the old rule, on the full block (mid-block saves for the other model don't shorten it). Run counts reset per run.
+- **Shadow SPRT:** the block model's SPRT still runs; decisions are logged as `shadow_finetune` / `shadow_good` and not acted on.
+- **Block snapshots:** each 4-trial block's scores are now taken at its own last trial. Before, a tick that covered trials of the next block (loop blocked by a finetune) added them to the closing block's switching scores.
+- **Logs:** `sprt_trials.csv` gains `gate`; `ab_blocks.csv` gains `gate_A`, `gate_B` (both appended, readers use column names).
+- **Git:** `checkpoint_main/cB_000.pth` is tracked, so a clone gets the same B.
+
 ## 2026-11-30 (online: per-session settings record `run_config.json`)
 
 Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_run_config.py` 8/8, `test_session_log.py` 2/2, `test_sprt_gate.py` 8/8, `test_parallel_finetune.py` 39/39.

@@ -6,6 +6,9 @@ Called by MIState / CalibrationState after every trial END (UnityMarkerReader.sh
   3. a model crossed the lower line, or a 4-trial block ended -> save the trials since the last save,
      run_calibration with the SPRT gates (both replay buffers always get the data), swap in new weights
 Trials voted before a model's latest finetune was swapped in are logged as "stale" and not counted for the new model.
+Per-model gates (finetune_gate = {"A": "sprt", "B": "block"}): a "block" model is decided at each 4-trial block end
+with the old rule (>= 1 wrong in the block and run accuracy < finetune_acc_threshold) on that full block; its SPRT still
+runs as a shadow (decisions logged as shadow_finetune / shadow_good, never acted on).
 """
 import csv
 import os
@@ -20,7 +23,7 @@ MODELS = ("A", "B")
 
 
 class SprtTicker:
-    HEADER = ["trial", "model", "live", "correct", "step", "score", "decision", "p0", "p1", "alpha", "beta"]
+    HEADER = ["trial", "model", "live", "correct", "step", "score", "decision", "p0", "p1", "alpha", "beta", "gate"]
 
     def __init__(self):
         self.gates = {name: self.new_gate() for name in MODELS}
@@ -28,6 +31,7 @@ class SprtTicker:
         self.score_pointer = 0
         self.block_scores = {name: [0, 0] for name in MODELS}  # 本 4-trial block 的 [正確數, 計分數]，給 live 模型切換用
         self.valid_from = {name: 0.0 for name in MODELS}  # 這個時間之前投票的 trial 屬於微調前的舊模型
+        self.run_counts = {name: [0, 0] for name in MODELS}  # block gate 用：本 run 的 [正確數, 計分數]
 
     @staticmethod
     def new_gate():
@@ -38,6 +42,7 @@ class SprtTicker:
         self.counter_run = global_value.runCount
         self.gates = {name: self.new_gate() for name in MODELS}
         self.block_scores = {name: [0, 0] for name in MODELS}
+        self.run_counts = {name: [0, 0] for name in MODELS}
         self.score_pointer = game.logLinePointer
 
     def tick(self, game):
@@ -48,7 +53,8 @@ class SprtTicker:
         ended = {idx: t for idx, t in trials.items() if 'end' in t}
         _, per_trial = score_block(ended)
 
-        finetune, block_end, rows = set(), False, []
+        gate_of = {name: config.gate_of(name) for name in MODELS}
+        finetune, switch_scores, rows = set(), None, []
         for idx in sorted(per_trial):
             res = per_trial[idx]
             for name in MODELS:
@@ -60,6 +66,8 @@ class SprtTicker:
                 else:
                     step = gate.step(correct)
                     decision = gate.update(correct) or ""
+                if decision in ("finetune", "good") and gate_of[name] != "sprt":
+                    decision = "shadow_" + decision
                 if decision == "finetune":
                     finetune.add(name)
                 if correct is not None:
@@ -67,9 +75,12 @@ class SprtTicker:
                     self.block_scores[name][1] += 1
                 rows.append([idx, name, res['live'], "" if correct is None else int(correct), f"{step:.3f}",
                              f"{gate.score if stale else gate.last_score:.3f}", decision,
-                             gate.p0, gate.p1, gate.alpha, gate.beta])
-            if (idx + 1) % config.trial_train_interval == 0:
-                block_end = True
+                             gate.p0, gate.p1, gate.alpha, gate.beta, gate_of[name]])
+            if (idx + 1) % config.trial_train_interval == 0:  # 4-trial block 結束：block gate 與 live 切換都用這個完整 block
+                switch_scores = {n: tuple(self.block_scores[n]) for n in MODELS}
+                finetune |= self._block_gates(switch_scores, gate_of)
+                self.block_scores = {name: [0, 0] for name in MODELS}
+        block_end = switch_scores is not None
         self._log(rows)
         if rows:
             print(f"{config.TAGS.INFO.value} SPRT trials {sorted(per_trial)}: "
@@ -79,12 +90,10 @@ class SprtTicker:
         if not (finetune or block_end):
             return
         game.saveDataAsPtFromPointer()
-        switch_scores = {n: tuple(self.block_scores[n]) for n in MODELS} if block_end else None
-        if block_end:
-            self.block_scores = {name: [0, 0] for name in MODELS}
+        sprt_crossed = any(gate_of[n] == "sprt" for n in finetune)
         game.ft_pipeline.run_calibration(sprt={
             "gates": {n: n in finetune for n in MODELS},
-            "trigger": "sprt" if finetune else "block",
+            "trigger": "sprt" if sprt_crossed else "block",
             "switch_scores": switch_scores,
             "scores": {n: self.gates[n].score for n in MODELS},
         })
@@ -94,6 +103,20 @@ class SprtTicker:
             if trained and global_value.last_swap_time is not None:
                 self.valid_from[name] = global_value.last_swap_time
                 self.gates[name].reset()
+
+    def _block_gates(self, block_scores, gate_of):
+        """block gate 的模型：本 block 至少錯一個，且本 run 累計正確率 (含本 block) < finetune_acc_threshold"""
+        out = set()
+        for name in MODELS:
+            if gate_of[name] != "block":
+                continue
+            correct, scored = block_scores[name]
+            self.run_counts[name][0] += correct
+            self.run_counts[name][1] += scored
+            run_correct, run_scored = self.run_counts[name]
+            if scored - correct >= 1 and run_scored and run_correct / run_scored < config.FINETUNE_ACC_THRESHOLD:
+                out.add(name)
+        return out
 
     @classmethod
     def _log(cls, rows):

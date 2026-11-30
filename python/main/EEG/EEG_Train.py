@@ -297,7 +297,7 @@ class EEGFineTunePipeline:
     """線上 Calibration 快速微調 Pipeline（Replay Buffer 增量學習）：A、B 兩個模型平行、各自判斷要不要微調，只有 live 的送給 Unity"""
 
     HEADER = ["block", "n_trials", "correct_A", "correct_B", "streak", "live", "ckpt_A", "ckpt_B", "failed", "mode",
-              "ft_A", "ft_B", "ft_seconds", "swap_time", "trigger", "sprt_A", "sprt_B"]
+              "ft_A", "ft_B", "ft_seconds", "swap_time", "trigger", "sprt_A", "sprt_B", "gate_A", "gate_B"]
 
     def __init__(self, tcp_server=None):
         self.batch_size = config.adaption_batch_size
@@ -446,7 +446,8 @@ class EEGFineTunePipeline:
                "".join(failed), global_value.run_mode,
                int(bool(trained.get("A"))), int(bool(trained.get("B"))), f"{ft_seconds:.2f}", "",
                sprt["trigger"] if sprt else "block",
-               *(f"{sprt_scores[n]:.3f}" if n in sprt_scores else "" for n in ("A", "B"))]
+               *(f"{sprt_scores[n]:.3f}" if n in sprt_scores else "" for n in ("A", "B")),
+               config.gate_of("A"), config.gate_of("B")]
         with open(path, "a", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             if new_file:

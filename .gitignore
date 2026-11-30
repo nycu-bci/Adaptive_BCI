@@ -160,4 +160,5 @@ python/analysis/results/
 # Exceptions: Unity materials (the *.mat rule above is for MATLAB data) and the base model A shared with collaborators
 !unity*/Assets/**/*.mat
 !python/main/EEG/checkpoint_main/cA_000.pth
+!python/main/EEG/checkpoint_main/cB_000.pth
 !unity*/Assets/**/env/
