@@ -252,6 +252,21 @@ def test_welch_tf_finds_the_frequency_and_time_of_a_burst():
     assert m.max() > 10 * p[:, 1].mean(axis=0).max()                  # channel 10 has no burst
 
 
+def test_continuous_welch_tracks_a_rhythm_switching_on():
+    fs = op.FS
+    t = np.arange(int(60 * fs)) / fs
+    rng = np.random.default_rng(2)
+    y = rng.standard_normal((2, len(t)))
+    y[0, t >= 30] += 10 * np.sin(2 * np.pi * 10 * t[t >= 30])      # 10 Hz from 30 s on, channel 0 only
+    psd, freqs, centres = op.continuous_welch(y)
+    assert psd.shape == (2, len(freqs), len(centres)) and abs(freqs[1] - freqs[0] - 1.0) < 1e-9
+    assert abs(centres[0] - 1.0) < 1e-9 and abs(centres[1] - centres[0] - 1.0) < 1e-9 and freqs[-1] <= op.TFR_FMAX
+    f10 = int(np.argmin(np.abs(freqs - 10)))
+    before, after = psd[0, f10, centres < 28].mean(), psd[0, f10, centres > 32].mean()
+    assert after > 100 * before and psd[1, f10, centres > 32].mean() < 2 * psd[1, f10, centres < 28].mean()
+    assert op.continuous_welch(y[:, :100])[0] is None
+
+
 def test_session_gates_fallbacks():
     runs_blocks = [{"blocks": [{"gate_A": "block", "gate_B": "sprt"}]}]
     assert op.session_gates({}, runs_blocks) == {"A": "block", "B": "sprt"}

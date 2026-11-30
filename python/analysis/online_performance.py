@@ -740,6 +740,77 @@ def fig_tfr(psd, freqs, centres, counts, title, path):
     plt.close(fig)
 
 
+# ---------------- 6c. whole-session spectrogram (Welch PSD, continuous) ----------------
+SPEC_WIN_S = 2.0       # Welch window per time column
+SPEC_STEP_S = 1.0
+SPEC_NPERSEG = 500     # 1 s segments, 50 % overlap -> 1 Hz resolution
+
+
+def continuous_welch(y, fs=FS, win=SPEC_WIN_S, step=SPEC_STEP_S, nperseg=SPEC_NPERSEG, fmax=TFR_FMAX):
+    """y (ch, n) -> (psd (ch, F, T) uV^2/Hz, freqs, window centres in s from the first sample)."""
+    from numpy.lib.stride_tricks import sliding_window_view
+    from scipy.signal import welch
+    w, st = int(round(win * fs)), int(round(step * fs))
+    if y.shape[1] < w:
+        return None, None, None
+    segs = sliding_window_view(y, w, axis=1)[:, ::st]                       # (ch, T, w)
+    freqs, psd = welch(segs, fs=fs, nperseg=nperseg, noverlap=nperseg // 2, axis=-1)
+    keep = freqs <= fmax
+    centres = (np.arange(segs.shape[1]) * st + w / 2) / fs
+    return np.moveaxis(psd[..., keep], -1, -2), freqs[keep], centres
+
+
+def session_spectrogram(sess, cache_dir):
+    """-> list of runs {name, t (minutes since the session's first sample), freqs, psd (len(TFR_CH), F, T), trials (start, end) minutes}."""
+    import mne
+    from scipy.signal import detrend
+    from errp_analysis import load_run, CH
+    ch_idx = [CH.index(c) for c in TFR_CH]
+    out, t0 = [], None
+    for run in sess["runs"]:
+        r = load_run(run["dir"], cache_dir)
+        if r is None:
+            continue
+        y = mne.filter.filter_data(detrend(r["data"], axis=0, type="linear").T, FS, 1.0, 45.0, verbose=False)
+        y = (y - y.mean(axis=0, keepdims=True))[ch_idx]
+        psd, freqs, centres = continuous_welch(y)
+        if psd is None:
+            continue
+        abs0 = r["rec_epoch"] + r["ts"][0]
+        t0 = abs0 if t0 is None else t0
+        out.append({"name": run["name"], "t": (abs0 + centres - t0) / 60.0, "freqs": freqs, "psd": psd,
+                    "trials": [((t["start"] - t0) / 60.0, (t["end"] - t0) / 60.0) for t in run["trials"]]})
+    return out
+
+
+def fig_session_spectrogram(runs, title, path):
+    db = [10 * np.log10(r["psd"]) for r in runs]
+    lo, hi = np.percentile(np.concatenate([d.ravel() for d in db]), [2, 98])
+    fig, axes = plt.subplots(len(TFR_CH), 1, figsize=(13, 2.6 * len(TFR_CH) + 1.6), sharex=True, squeeze=False)
+    for i, c in enumerate(TFR_CH):
+        ax = axes[i, 0]
+        for r, d in zip(runs, db):
+            im = ax.pcolormesh(r["t"], r["freqs"], d[i], cmap="viridis", vmin=lo, vmax=hi, shading="nearest", rasterized=True)
+            if r["trials"]:
+                s, e = r["trials"][0][0], r["trials"][-1][1]
+                ax.plot([s, e], [r["freqs"][-1] + 1.2] * 2, color=INK2, lw=3, solid_capstyle="butt", clip_on=False)
+                if i == 0:
+                    ax.text((s + e) / 2, r["freqs"][-1] + 2.5, r["name"], ha="center", va="bottom", fontsize=9, color=INK2)
+        for f0 in (BANDS["mu"][0], BANDS["mu"][1], BANDS["beta"][1]):
+            ax.axhline(f0, color="white", lw=0.6, ls=":")
+        ax.set_ylim(runs[0]["freqs"][0], runs[0]["freqs"][-1])
+        ax.set_ylabel(f"{c}\nfrequency (Hz)")
+        ax.grid(False)
+    axes[-1, 0].set_xlabel("time since the start of the session's first recording (min)")
+    header(fig, f"{title}: spectrogram of the whole session",
+           f"Welch PSD, {SPEC_WIN_S:g} s windows every {SPEC_STEP_S:g} s ({SPEC_NPERSEG / FS:g} s segments), CAR; "
+           "grey bar above = the run's trials (outside it: lobby / setup, recorded but no trials); dotted = 8 / 13 / 30 Hz")
+    fig.subplots_adjust(top=1 - 1.5 / (2.6 * len(TFR_CH) + 1.6), right=0.88, hspace=0.25)
+    fig.colorbar(im, cax=fig.add_axes([0.9, 0.25, 0.012, 0.5]), label="PSD (dB, uV^2/Hz)")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
 # ---------------- main ----------------
 def pct(x):
     return "  n/a" if x != x else f"{x * 100:5.1f}"
@@ -901,6 +972,11 @@ def main():
                 fig_tfr(*tf, f"sub{subject} {sess['name']}", os.path.join(out, f"tfr_{sess['name']}.png"))
                 L.append(f"     time-frequency figure (Welch PSD, no baseline): tfr_{sess['name']}.png ({', '.join(TFR_CH)}, "
                          f"up to {TFR_FMAX:g} Hz)")
+            spec = session_spectrogram(sess, cache)
+            if spec:
+                fig_session_spectrogram(spec, f"sub{subject} {sess['name']}", os.path.join(out, f"spectrogram_{sess['name']}.png"))
+                L.append(f"     whole-session spectrogram: spectrogram_{sess['name']}.png ({', '.join(TFR_CH)}, "
+                         f"{SPEC_WIN_S:g} s Welch windows every {SPEC_STEP_S:g} s)")
 
     if not args.no_saliency:
         L.append("")

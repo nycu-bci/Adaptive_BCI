@@ -35,6 +35,11 @@ Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_onli
   - Shown in dB for each hand, plus a left − right row in dB.
 - **ERD channel × time:** the smoothing / colour caption is removed.
 - **Saliency topomap:** white→red (`Reds`), values in % (each channel's share of the model's total |gradient|; each map sums to 100%). Tests 14/14.
+- **Whole-session spectrogram** `spectrogram_ses{N}.png`:
+  - C3 / Cz / C4 over each session's full recording, run after run;
+  - Welch PSD, 2 s windows every 1 s, 1 s segments (1 Hz bins), CAR, in dB;
+  - a bar marks each run's trials.
+  - Tests 15/15.
 
 ## 2026-11-30 (online: a separate finetune gate for each model)
 
