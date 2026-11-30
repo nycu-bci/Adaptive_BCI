@@ -25,6 +25,12 @@ Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_onli
   - The baseline contains the task, so ERD is compressed (a real 50% drop shows as about −27%). It's also biased upwards. The left − right difference is the reliable part.
 - **Saliency topomap:** the final − start columns are removed.
 - **Firing timeline:** one square per trial, as scored online, instead of rolling accuracy. One row per model; finetunes above the row, the other gate's would-be fires below. Tests 13/13.
+- **Time-frequency figure** `tfr_ses{N}.png`, one per session:
+  - C3 / Cz / C4, 4–40 Hz; Morlet wavelets (cycles = f/2, at least 3), CAR;
+  - rows: left hand / right hand / left − right;
+  - same baseline method and trial rejection as the ERD.
+- **Captions:** the baseline description is removed from the channel × time and topomap figures; it stays in `summary.txt`.
+- **Saliency topomap colormap:** viridis (`SAL_CMAP`). Tests 14/14.
 
 ## 2026-11-30 (online: a separate finetune gate for each model)
 

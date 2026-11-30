@@ -233,6 +233,24 @@ def test_session_checkpoints_start_and_last_by_number():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_tfr_power_epochs_finds_the_frequency_and_time_of_a_burst():
+    fs, dur = op.FS, 40.0
+    ts = np.arange(int(dur * fs)) / fs
+    rng = np.random.default_rng(1)
+    x = rng.standard_normal((len(ts), 32))
+    starts = np.arange(6.0, 30.0, 8.0)
+    for s in starts:                                                  # 20 Hz burst on channel 3 from 1 to 2 s after START
+        m = (ts >= s + 1.0) & (ts <= s + 2.0)
+        x[m, 3] += 15.0 * np.sin(2 * np.pi * 20 * ts[m])
+    p, times, ok = op.tfr_power_epochs(x, ts, starts, [3, 10])
+    assert p.shape[:3] == (len(starts), 2, len(op.TFR_FREQS)) and len(ok) == len(starts)
+    assert abs(times[0] - op.EPOCH[0]) < 1e-9 and abs(times[-1] - op.EPOCH[1]) < 0.011
+    m = p[:, 0].mean(axis=0)
+    f_i, t_i = np.unravel_index(np.argmax(m), m.shape)
+    assert abs(op.TFR_FREQS[f_i] - 20) <= 1 and 1.0 <= times[t_i] <= 2.0, (op.TFR_FREQS[f_i], times[t_i])
+    assert m.max() > 10 * p[:, 1].mean(axis=0).max()                  # channel 10 has no burst
+
+
 def test_session_gates_fallbacks():
     runs_blocks = [{"blocks": [{"gate_A": "block", "gate_B": "sprt"}]}]
     assert op.session_gates({}, runs_blocks) == {"A": "block", "B": "sprt"}

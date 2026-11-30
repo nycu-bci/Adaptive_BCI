@@ -371,6 +371,7 @@ SAL_STEP_S = 0.1        # one window per 100 ms, the LSL chunk the live buffer a
 SAL_NT_SAMPLES = 5
 SAL_NOISE = 0.15        # SmoothGrad noise sd, as a fraction of the batch's input sd
 SAL_FREQ = (0.5, 45.0)  # spectrum range used for the band shares (input is band-passed 1-40 Hz)
+SAL_CMAP = "viridis"
 SAL_BANDS = {"<4 Hz": (0.5, 4.0), "4-8 Hz": (4.0, 8.0), "mu 8-13": (8.0, 13.0), "beta 13-30": (13.0, 30.0), ">30 Hz": (30.0, 45.0)}
 REGIONS = {"motor": ["FC3", "FCz", "FC4", "C3", "Cz", "C4", "CP3", "CPz", "CP4"],
            "frontal": ["Fp1", "Fp2", "AF3", "AF4", "F3", "Fz", "F4"],
@@ -497,7 +498,7 @@ def fig_saliency(res, ch, ckpts, title, path_topo, path_spec):
     fig, axes = plt.subplots(3, ncol, figsize=(2.9 * ncol + 1.4, 8.4), squeeze=False)
     for j, n in enumerate(names):
         for i, (k, lab) in enumerate((("all", "both hands"), (1, "left hand"), (0, "right hand"))):
-            im, _ = mne.viz.plot_topomap(res[n]["spatial"][k], info, axes=axes[i, j], show=False, cmap="Purples",
+            im, _ = mne.viz.plot_topomap(res[n]["spatial"][k], info, axes=axes[i, j], show=False, cmap=SAL_CMAP,
                                          vlim=(0, vmax), contours=0)
             axes[i, j].set_title(f"{n} ({os.path.basename(ckpts[n])})\n{lab}, acc {res[n]['acc'] * 100:.0f}%" if i == 0
                                  else lab, fontsize=9)
@@ -603,7 +604,7 @@ def fig_timeline(sessions, cf, path, subject):
 
 
 def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0, method="median"):
-    task_win, desc = ERD_METHODS[method]["task"], ERD_METHODS[method]["desc"]
+    task_win = ERD_METHODS[method]["task"]
     import mne
     from matplotlib.colors import TwoSlopeNorm
     from scipy.ndimage import uniform_filter1d
@@ -623,7 +624,7 @@ def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0, method
     for ax in axes[-1]:
         ax.set_xlabel("time from START (s)")
     header(fig, f"{title}: ERD, channel x time ({method} baseline)",
-           f"{desc};\n{SMOOTH_S * 1000:g} ms moving average; blue = power below baseline (ERD); dashed = task window used for topomaps")
+           f"{SMOOTH_S * 1000:g} ms moving average; blue = power below baseline (ERD); dashed = task window used for topomaps")
     fig.subplots_adjust(top=0.88, right=0.86)
     fig.colorbar(im, cax=fig.add_axes([0.89, 0.3, 0.015, 0.4]), label="ERD / ERS (%)")
     fig.savefig(path_ct, dpi=150)
@@ -639,11 +640,117 @@ def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0, method
         for j, (v, name) in enumerate(panels):
             im, _ = mne.viz.plot_topomap(v, info, axes=axes[i, j], show=False, cmap="RdBu_r", vlim=(-vmax, vmax), contours=0)
             axes[i, j].set_title(f"{b}: {name}", fontsize=10)
-    header(fig, f"{title}: ERD topomaps ({method} baseline)", f"mean over {task_win[0]:g}-{task_win[1]:g} s after START; {desc}\n"
+    header(fig, f"{title}: ERD topomaps ({method} baseline)", f"mean over {task_win[0]:g}-{task_win[1]:g} s after START; "
            "left - right: right-hand MI should give blue over C3 (left), left-hand MI over C4 (right)")
     fig.subplots_adjust(top=0.85, right=0.86)
     fig.colorbar(im, cax=fig.add_axes([0.89, 0.3, 0.015, 0.4]), label="ERD / ERS (%)")
     fig.savefig(path_topo, dpi=150)
+    plt.close(fig)
+
+
+# ---------------- 6b. time-frequency ----------------
+TFR_CH = ["C3", "Cz", "C4"]
+TFR_FREQS = np.arange(4.0, 41.0, 1.0)
+TFR_DECIM = 5
+TFR_PAD = 1.0  # extra seconds on each side of EPOCH so the wavelet edges fall outside the plotted range
+
+
+def tfr_power_epochs(x, ts, starts, ch_idx, fs=FS, epoch=EPOCH, freqs=TFR_FREQS, decim=TFR_DECIM, pad=TFR_PAD):
+    """x (n, 32) raw uV -> (power (n_ok, len(ch_idx), F, T), times, kept indices). 1-45 Hz FIR, CAR over all channels,
+    Morlet wavelets (n_cycles = f / 2, at least 3), epochs around START cropped back to `epoch`."""
+    import mne
+    from scipy.signal import detrend
+    y = mne.filter.filter_data(detrend(x, axis=0, type="linear").T, fs, 1.0, 45.0, verbose=False)
+    y = (y - y.mean(axis=0, keepdims=True))[ch_idx]
+    k0, k1 = int(round((epoch[0] - pad) * fs)), int(round((epoch[1] + pad) * fs))
+    idx = np.searchsorted(ts, np.asarray(starts))
+    ok = [j for j, i in enumerate(idx) if i + k0 >= 0 and i + k1 < y.shape[1]]
+    if not ok:
+        return None, None, []
+    ep = np.stack([y[:, idx[j] + k0:idx[j] + k1 + 1] for j in ok])
+    pw = mne.time_frequency.tfr_array_morlet(ep, sfreq=fs, freqs=freqs, n_cycles=np.maximum(freqs / 2.0, 3.0),
+                                             output="power", decim=decim, verbose=False)
+    times = (np.arange(k0, k1 + 1) / fs)[::decim]
+    keep = (times >= epoch[0] - 1e-9) & (times <= epoch[1] + 1e-9)
+    return pw[..., keep], times[keep], ok
+
+
+def session_tfr(sess, cache_dir, reject_uv, method="median"):
+    """-> ({label: ERD % (ch, F, T)}, times, n per label) at TFR_CH; same baseline methods as session_erd."""
+    from errp_analysis import load_run, CH
+    ch_idx = [CH.index(c) for c in TFR_CH]
+    sums, psum, counts, times = {}, {}, {lab: 0 for lab in CLASSES}, None
+    for run in sess["runs"]:
+        r = load_run(run["dir"], cache_dir)
+        if r is None:
+            continue
+        trials = [t for t in run["trials"] if t["label"] in CLASSES]
+        starts = np.array([t["start"] for t in trials]) - r["rec_epoch"]
+        bad = broadband_reject(r["data"], r["ts"], starts, reject_uv)
+        p, times, ok = tfr_power_epochs(r["data"], r["ts"], starts, ch_idx)
+        if p is None:
+            continue
+        keep = [k for k, j in enumerate(ok) if j not in bad]
+        p = p[keep]
+        labels = np.array([trials[ok[k]]["label"] for k in keep])
+        if method == "median":
+            tw = (times >= MEDIAN_TRIAL_WIN[0]) & (times <= MEDIAN_TRIAL_WIN[1])
+            base = np.median(p[..., tw].mean(axis=-1), axis=0)
+            e = (p - base[None, ..., None]) / base[None, ..., None] * 100.0
+            for lab in CLASSES:
+                m = labels == lab
+                if m.any():
+                    sums[lab] = sums.get(lab, 0) + e[m].sum(axis=0)
+        else:
+            for lab in CLASSES:
+                m = labels == lab
+                if m.any():
+                    psum[lab] = psum.get(lab, 0) + p[m].sum(axis=0)
+        for lab in CLASSES:
+            counts[lab] += int((labels == lab).sum())
+    if not any(counts.values()):
+        return None
+    if method == "median":
+        erd = {lab: sums[lab] / counts[lab] for lab in CLASSES if counts[lab]}
+    else:
+        bm = (times >= BASE_WIN[0]) & (times <= BASE_WIN[1])
+        erd = {}
+        for lab in CLASSES:
+            if counts[lab]:
+                pm = psum[lab] / counts[lab]
+                b = pm[..., bm].mean(axis=-1, keepdims=True)
+                erd[lab] = (pm - b) / b * 100.0
+    return erd, times, counts
+
+
+def fig_tfr(erd, times, counts, title, path, method="median", vmax=60.0):
+    from matplotlib.colors import TwoSlopeNorm
+    task_win = ERD_METHODS[method]["task"]
+    norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
+    rows = [(erd[1], f"left hand (n={counts[1]})"), (erd[0], f"right hand (n={counts[0]})"), (erd[1] - erd[0], "left - right")]
+    fig, axes = plt.subplots(3, len(TFR_CH), figsize=(12, 9.5), sharex=True, sharey=True)
+    ext = [times[0], times[-1], TFR_FREQS[0] - 0.5, TFR_FREQS[-1] + 0.5]
+    for i, (v, name) in enumerate(rows):
+        for j, c in enumerate(TFR_CH):
+            ax = axes[i, j]
+            im = ax.imshow(v[j], aspect="auto", origin="lower", cmap="RdBu_r", norm=norm, extent=ext, interpolation="bilinear")
+            ax.set_title(f"{c}: {name}", fontsize=10)
+            for t0 in (0.0, task_win[0], task_win[1]):
+                ax.axvline(t0, color=INK, lw=0.8, ls="-" if t0 == 0 else "--")
+            for f0 in (BANDS["mu"][0], BANDS["mu"][1], BANDS["beta"][1]):
+                ax.axhline(f0, color=INK2, lw=0.6, ls=":")
+            ax.grid(False)
+    for ax in axes[-1]:
+        ax.set_xlabel("time from START (s)")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("frequency (Hz)")
+    header(fig, f"{title}: time-frequency ERD ({method} baseline)",
+           "Morlet wavelets (cycles = f / 2, at least 3), common average reference; blue = power below baseline (ERD); "
+           "dotted = 8 / 13 / 30 Hz; dashed = task window\n"
+           "left - right: expected blue at C4 for left-hand MI minus right-hand MI (red at C3)")
+    fig.subplots_adjust(top=0.87, right=0.88, hspace=0.3)
+    fig.colorbar(im, cax=fig.add_axes([0.9, 0.3, 0.013, 0.4]), label="ERD / ERS (%)")
+    fig.savefig(path, dpi=150)
     plt.close(fig)
 
 
@@ -803,6 +910,12 @@ def main():
             fig_erd(erd, times, ch, counts, f"sub{subject} {sess['name']}",
                     os.path.join(out, f"erd_chan_time_{sess['name']}.png"), os.path.join(out, f"erd_topomap_{sess['name']}.png"),
                     method=args.erd_baseline)
+            tf = session_tfr(sess, cache, args.reject_uv, args.erd_baseline)
+            if tf is not None:
+                fig_tfr(tf[0], tf[1], tf[2], f"sub{subject} {sess['name']}", os.path.join(out, f"tfr_{sess['name']}.png"),
+                        method=args.erd_baseline)
+                L.append(f"     time-frequency figure: tfr_{sess['name']}.png ({', '.join(TFR_CH)}, "
+                         f"{TFR_FREQS[0]:g}-{TFR_FREQS[-1]:g} Hz)")
 
     if not args.no_saliency:
         L.append("")
