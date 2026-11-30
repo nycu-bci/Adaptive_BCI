@@ -2,6 +2,24 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-11-30 (online: per-session settings record `run_config.json`)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_run_config.py` 8/8, `test_session_log.py` 2/2, `test_sprt_gate.py` 8/8, `test_parallel_finetune.py` 39/39.
+
+- **Why:** before this, the command-line options and `config.json` were not saved with the data. `--live_model A` vs `auto`, `--start_from`, the git commit and every non-SPRT setting could not be recovered from a session folder.
+- **New** [`run_config.py`](../python/main/Utils/run_config.py), called once at startup by `record_run_config` in [`main_start.py`](../python/main_start.py) (inside the session log, so its lines are logged). Writes `sub{S}/ses{N}/run_config.json`:
+  - the command-line options and the loaded `config.json`;
+  - the git commit and `dirty` (tracked files only);
+  - the start time, the first run number and the A/B start checkpoints.
+- **Restart in the same session folder:**
+  - same options, config and commit: the file is overwritten;
+  - otherwise the old file is kept as `run_config_<old start time>.json` and a WARNING lists the changed keys and the run the new settings start from.
+- **sub06/ses1** (recorded 2026-11-29, before this change): a reconstructed `run_config.json`, marked `"reconstructed": true`, with an `unknown` list:
+  - `live_model` A or auto;
+  - `start_from` base or session;
+  - `dirty`;
+  - non-SPRT config values assumed from the current file.
+
 ## 2026-11-17 (online: SPRT parameters 0.65 / 0.85)
 
 Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` 39/39, `test_sprt_gate.py` 8/8.

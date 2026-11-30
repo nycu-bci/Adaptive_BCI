@@ -323,6 +323,11 @@ main loop 每 1 秒檢查一次旗標：
 - 微調後的 `cA_NNN` / `cB_NNN` 存到 `real_time_data/sub{S}/ses{N}/checkpoints/`，第一個檔案是 `001`；編號一律取「現有最大編號 + 1」，最大的永遠是最新的 (刪掉中間的檔案也不會被補回)。
 - `--start_from session|base|subject` (預設 `session`)：`session` = 這個 session 最新的，沒有就用 base；`base` = 永遠從 `cA_000` / `cB_000` 開始；`subject` = 這個受試者編號最大、有 checkpoint 的 session 的最新一個。A、B 分開決定 (例如 `cA_009` 與 `cB_012`)，與 `--live_model`、`--start_model` 無關。**注意**：`subject` 時 A、B 各自往前找，所以可能來自不同 session (例如 A 來自 ses2、B 來自 ses1，A、B 各自 gate 時很正常)；這是預期行為。啟動時 `setup_args` 會印出 A、B 各自的來源資料夾，來自不同資料夾時多印一行 WARNING。
 
+**每個 session 的設定紀錄 (`sub{S}/ses{N}/run_config.json`)**
+- 啟動時寫入：命令列參數、載入的 `config.json` 全文、git commit 與是否有未 commit 的修改 (`dirty`，只看已追蹤的檔案)、啟動時間、第一個 run 編號、A/B 起點 checkpoint ([`run_config.py`](python/main/Utils/run_config.py)，由 `main_start.record_run_config` 呼叫)。
+- 同一個 session 重開 Python：參數、config、git 都相同就直接覆寫；有任何不同就把舊檔改名為 `run_config_<舊的啟動時間>.json` 保留，並在 console / session log 印 WARNING，列出改變的項目與新設定從哪個 run 開始。
+- 這個功能加入前錄的 session 沒有這個檔；sub06/ses1 的是事後依 log 與 csv 重建的 (`"reconstructed": true`，`unknown` 列出無法確認的項目)。
+
 **live 模型選擇 (`--live_model`)**
 - `A` / `B`：固定。
 - `auto`：最初由 `--start_model` (預設 A) 控制。每個 block 以上面的 Unity 式計分算 trial accuracy；**另一個模型連續 `switch_streak` 個 block 的 trial accuracy 嚴格較高**才切換，平手或較低則重新計數。

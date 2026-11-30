@@ -6,6 +6,7 @@ from functools import wraps
 import main.Utils.config as config
 import main.Utils.global_value as global_value
 from main.Utils.some_functions import resolve_start_checkpoint
+from main.Utils.run_config import build_record, git_info, write_run_config
 from main.game_state import Game
 
 
@@ -48,8 +49,21 @@ def tee_log(log_file=None):
 # ----------------------------
 # Main flow
 # ----------------------------
+def record_run_config(args):
+    """sub{S}/ses{N}/run_config.json；同一個 session 重開且設定相同就覆寫，設定不同就保留舊檔並警告"""
+    record = build_record(vars(args), config.JSON_CONFIG, config.CONFIG_FILE_LOADED, git_info(config.REPO_ROOT),
+                          global_value.runCount + 1,
+                          {"A": global_value.A_CHECKPOINT, "B": global_value.B_CHECKPOINT})
+    path, changed, archived = write_run_config(config.getSessionDir(), record)
+    print(f"{config.TAGS.INFO.value} run_config: {path} (git {record['git']['commit']}, dirty={record['git']['dirty']})")
+    if changed:
+        print(f"{config.TAGS.WARNING.value} 這個 session 的設定和上次啟動不同，從 run{record['first_run']} 起使用新設定；"
+              f"舊設定保留在 {archived}；改變的項目: {', '.join(changed)}")
+
+
 @tee_log()
-def main_flow():
+def main_flow(args):
+    record_run_config(args)
     # marker_outlet = LSL.setup_lsl_outlet(config.TO_UNITY_LSL_STREAM)  # to unity
     game = Game()
     game.start()
@@ -89,11 +103,12 @@ def setup_args():
         print(f"{config.TAGS.INFO.value} 起點 {name}: {os.path.basename(path)} 來自 {os.path.dirname(path)}")
     if folder_a != folder_b:
         print(f"{config.TAGS.WARNING.value} A 與 B 的起點來自不同資料夾 (A: {folder_a} / B: {folder_b})；各自取最新的 checkpoint，請確認這是預期的")
+    return args
 
 
 if __name__ == "__main__":
-    setup_args()
+    args = setup_args()
     try:
-        main_flow()
+        main_flow(args)
     except KeyboardInterrupt:
         print(f"{config.TAGS.WARNING.value} Interrupted by user. Exiting.")
