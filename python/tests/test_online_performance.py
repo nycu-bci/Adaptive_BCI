@@ -1,0 +1,186 @@
+# C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_online_performance.py
+"""
+Tests for python/analysis/online_performance.py on a small hand-made session (known answers), plus the ERD helpers on
+synthetic signals.
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "analysis"))
+sys.path.insert(0, os.path.join(HERE, ".."))
+import online_performance as op
+
+T0 = 1_800_000_000.0
+AB_HEADER = "block,n_trials,correct_A,correct_B,streak,live,ckpt_A,ckpt_B,failed,mode,ft_A,ft_B,ft_seconds,swap_time,trigger,sprt_A,sprt_B,gate_A,gate_B"
+
+
+def log_lines(i, label, a_pred, b_pred, live="A", cut=True, mode="Adaptive"):
+    s = T0 + 7 * i
+    return [f"Trial {i} START: {s:.3f} LABEL: {label} MODE: {mode}",
+            f"Trial {i} {'CUT' if cut else 'WRONG_CUT'}: {s + 3:.3f}",
+            f"Trial {i} END: {s + 3.7:.3f} LABEL: {label} MODEL_PREDICTION: A={a_pred} B={b_pred} LIVE={live} AT: {s + 3:.3f}"]
+
+
+def make_session(root):
+    """sub99/ses1: run1 with 8 trials (A live, A = sprt, B = block) and an ab_blocks / sprt_trials; run2 empty; run3 Static frozen."""
+    d = os.path.join(root, "sub99", "ses1")
+    r1, r2, r3 = (os.path.join(d, f"run{i}") for i in (1, 2, 3))
+    for r in (r1, r2, r3):
+        os.makedirs(r)
+    # A right on trials 0,1,4,5,6,7 (wrong 2,3); B right on 0,2,4 only. Labels alternate 1,0.
+    a_ok = [1, 1, 0, 0, 1, 1, 1, 1]
+    b_ok = [1, 0, 1, 0, 1, 0, 0, 0]
+    lines = []
+    for i in range(8):
+        lab = 1 - i % 2
+        lines += log_lines(i, lab, lab if a_ok[i] else 1 - lab, lab if b_ok[i] else 1 - lab, cut=bool(a_ok[i]))
+    open(os.path.join(r1, "log_x.txt"), "w").write("\n".join(lines) + "\n")
+    # A fires mid-block after trial 3 (sprt), weights loaded before trial 4's vote; B fires at both block ends.
+    swap = T0 + 7 * 4 + 1
+    rows = [AB_HEADER,
+            f"1,4,2,2,0,A,cA_000.pth,cB_000.pth,,Adaptive,1,1,3.00,{swap:.3f},sprt,0.000,-1.0,sprt,block",
+            f"2,4,4,1,0,A,cA_001.pth,cB_001.pth,,Adaptive,0,1,2.50,{T0 + 7 * 8:.3f},block,0.5,-1.0,sprt,block"]
+    open(os.path.join(r1, "ab_blocks.csv"), "w").write("\n".join(rows) + "\n")
+    sp = ["trial,model,live,correct,step,score,decision,p0,p1,alpha,beta,gate",
+          "3,B,A,0,-0.847,-1.694,shadow_finetune,0.65,0.85,0.05,0.2,block",
+          "4,A,A,1,0,0,stale,0.65,0.85,0.05,0.2,sprt"]
+    open(os.path.join(r1, "sprt_trials.csv"), "w").write("\n".join(sp) + "\n")
+    open(os.path.join(r2, "log_y.txt"), "w").write("")
+    lines = []
+    for i in range(4):
+        lab = 1 - i % 2
+        lines += log_lines(i, lab, lab, 1 - lab, mode="Static")       # A always right, B always wrong
+    open(os.path.join(r3, "log_z.txt"), "w").write("\n".join(lines) + "\n")
+    cfg = {"args": {"live_model": "A"}, "config": {"online_adaptation": {"finetune_gate": {"A": "sprt", "B": "block"}}}}
+    json.dump(cfg, open(os.path.join(d, "run_config.json"), "w"))
+
+
+def with_session(fn):
+    def wrapper():
+        root = tempfile.mkdtemp()
+        saved = op.DATA
+        try:
+            make_session(root)
+            op.DATA = root
+            fn(op.load_session("99", "1"))
+        finally:
+            op.DATA = saved
+            shutil.rmtree(root, ignore_errors=True)
+    wrapper.__name__ = fn.__name__
+    return wrapper
+
+
+@with_session
+def test_load_skips_empty_runs_and_reads_gates(sess):
+    assert [r["name"] for r in sess["runs"]] == ["run1", "run3"] and sess["skipped"] == ["run2"]
+    assert sess["gates"] == {"A": "sprt", "B": "block"}
+    assert len(sess["runs"][0]["trials"]) == 8 and sess["runs"][1]["blocks"] == []
+
+
+@with_session
+def test_scoring_live_by_cut_background_by_vote(sess):
+    t = sess["runs"][0]["trials"]
+    assert [x["ok_A"] for x in t] == [True, True, False, False, True, True, True, True]
+    assert [x["ok_B"] for x in t] == [True, False, True, False, True, False, False, False]
+    assert op.accuracy(t, "A") == (0.75, 8) and op.accuracy(t, "B") == (0.375, 8)
+    t[0]["wrong_cut"] = True                                        # Unity's result wins over the END prediction for the live model
+    assert op.score(t[0], "A") is False
+    t[0]["live"] = "B"; t[0]["A"] = "None"
+    assert op.score(t[0], "A") is None
+
+
+@with_session
+def test_mcnemar_counts(sess):
+    a, b, both, nei, p = op.mcnemar(sess["runs"][0]["trials"])
+    assert (a, b, both, nei) == (4, 1, 2, 1), (a, b, both, nei)
+    assert abs(p - 0.375) < 1e-9                                    # two-sided binomial 4 of 5
+
+
+@with_session
+def test_fires_swap_and_first_new_trial(sess):
+    run = sess["runs"][0]
+    fa, fb = op.fires(run, "A"), op.fires(run, "B")
+    assert [f["after"] for f in fa] == [3] and fa[0]["trigger"] == "sprt" and fa[0]["seconds"] == 3.0
+    assert [f["after"] for f in fb] == [3, 7]
+    assert op.first_trial_after(run["trials"], fa[0]["swap"]) == 4
+    assert op.first_trial_after(run["trials"], fb[1]["swap"]) is None
+    assert op.shadow_fires(run, "B") == [3] and op.shadow_fires(run, "A") == []
+    assert op.stale_count(run, "A") == 1 and op.stale_count(run, "B") == 0
+
+
+def test_replay_block_rule():
+    oks = [True, True, False, True, True, True, True, True, False, False, True, None]
+    # block 1: 1 wrong, run 3/4 = 0.75 not < 0.75; block 2: no wrong; block 3: 2 wrong, run 8/11 < 0.75 -> fires after trial 11
+    assert op.replay_block_rule(oks) == [11]
+    assert op.replay_block_rule(oks, threshold=0.8) == [3, 11]
+    assert op.replay_block_rule(oks[:3]) == []                      # incomplete block never fires
+
+
+@with_session
+def test_before_after_windows(sess):
+    run = sess["runs"][0]
+    ba = op.before_after(run, "A", win=4)
+    assert ba[0]["first_new"] == 4 and ba[0]["pre"] == 0.5 and ba[0]["post"] == 1.0 and (ba[0]["n_pre"], ba[0]["n_post"]) == (4, 4)
+    bb = op.before_after(run, "B", win=4)
+    assert bb[1]["first_new"] is None and bb[1]["n_post"] == 0 and bb[1]["post"] != bb[1]["post"]
+
+
+def test_erd_from_power_known_drop():
+    times = np.arange(-2.0, 5.0, 0.01)
+    p = np.ones((6, 2, len(times)))
+    task = (times >= 0.5) & (times <= 3.0)
+    p[:3, 0, task] = 0.6                                            # label 1: channel 0 drops 40 %
+    p[3:, 1, task] = 1.5                                            # label 0: channel 1 rises 50 %
+    erd = op.erd_from_power(p, times, [1, 1, 1, 0, 0, 0])
+    assert np.allclose(erd[1][0, task], -40.0) and np.allclose(erd[1][1], 0.0)
+    assert np.allclose(erd[0][1, task], 50.0) and np.allclose(erd[0][0], 0.0)
+
+
+def test_band_power_epochs_sees_a_mu_drop():
+    fs, dur = op.FS, 60.0
+    ts = np.arange(int(dur * fs)) / fs
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((len(ts), 32)) * 2.0
+    starts = np.arange(5.0, 50.0, 7.0)
+    amp = np.ones(len(ts)) * 20.0
+    for s in starts:
+        amp[(ts >= s + 0.5) & (ts <= s + 3.0)] = 8.0                 # 10 Hz amplitude drops 60 % during the task
+    x[:, 0] += amp * np.sin(2 * np.pi * 10 * ts)
+    x[:, 2] += 20.0 * np.sin(2 * np.pi * 10.7 * ts + 1.0)            # steady rhythm: no ERD expected
+    p, times, ok = op.band_power_epochs(x, ts, starts, (8.0, 13.0))
+    assert p.shape[0] == len(starts) == len(ok) and p.shape[1] == 32
+    erd = op.erd_from_power(p, times, [1] * len(ok))
+    task = (times >= 1.0) & (times <= 2.5)
+    assert erd[1][0, task].mean() < -70.0, erd[1][0, task].mean()   # power drop 1 - 0.4^2 = 84 %
+    assert abs(erd[1][2, task].mean()) < 10.0, erd[1][2, task].mean()
+
+
+def test_session_gates_fallbacks():
+    runs_blocks = [{"blocks": [{"gate_A": "block", "gate_B": "sprt"}]}]
+    assert op.session_gates({}, runs_blocks) == {"A": "block", "B": "sprt"}
+    assert op.session_gates({"config": {"online_adaptation": {"finetune_gate": "sprt"}}}, [{"blocks": [{"n_trials": "4"}]}]) == {"A": "sprt", "B": "sprt"}
+    assert op.session_gates({}, [{"blocks": []}]) == {"A": "none", "B": "none"}
+
+
+if __name__ == "__main__":
+    tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for name, fn in tests:
+        t = time.perf_counter()
+        try:
+            fn()
+            print(f"PASS {name} ({time.perf_counter() - t:.1f}s)")
+        except Exception as e:
+            import traceback
+            failed += 1
+            print(f"FAIL {name}: {e!r}")
+            traceback.print_exc()
+    print(f"{len(tests) - failed}/{len(tests)} passed")
+    sys.exit(1 if failed else 0)

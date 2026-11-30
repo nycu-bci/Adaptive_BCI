@@ -2,6 +2,20 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-11-30 (analysis: `online_performance.py`)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_online_performance.py` 9/9.
+
+- **New** [`online_performance.py`](../python/analysis/online_performance.py) `--subject 06 --sessions 2,3`. For each session it reports:
+  1. accuracy per run and model, with a paired exact McNemar test on the same trials;
+  2. firing times, plus where the other gate would have fired on the same trials. For the block model this is the SPRT replayed; the online shadow SPRT is also listed, but it resets at every real finetune and so undercounts. For the SPRT model it is the block rule replayed.
+  3. accuracy in the 8 trials before each finetune vs the first 8 on the new weights;
+  4. cost: finetune count, finetune seconds and stale trials;
+  5. accuracy per run across the sessions;
+  6. ERD, mu and beta, per class: channel × time maps and topomaps, a bad-channel flag and the most extreme channels.
+- Scoring follows the online rule: Unity's CUT / WRONG_CUT for the live model, the replayed vote for the background model. Label 1 = left hand, 0 = right hand (`NoteLogTrigger.cs`).
+- Results are saved to `python/analysis/results/online_performance/` (gitignored).
+
 ## 2026-11-30 (online: a separate finetune gate for each model)
 
 Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` 44/44, `test_sprt_gate.py` 8/8, `test_run_config.py` 8/8, `test_session_log.py` 2/2. `test_f2.py` 9/10: `test_real_buffer_walk_matches_the_f1b_stream_at_fired_blocks` fails the same way without this change (offline F2 analysis, `cut_compare/common.py` `start_index`); not investigated yet.
