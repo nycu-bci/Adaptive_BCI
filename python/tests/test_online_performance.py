@@ -143,6 +143,24 @@ def test_erd_from_power_known_drop():
     assert np.allclose(erd[0][1, task], 50.0) and np.allclose(erd[0][0], 0.0)
 
 
+def test_erd_median_baseline_is_median_whole_trial_power():
+    times = np.arange(-2.0, 5.0, 0.01)
+    whole = (times >= 0.0) & (times <= 4.0)
+    p = np.ones((3, 1, len(times)))
+    p[0] *= 1.0; p[1] *= 2.0; p[2] *= 10.0                          # trial means 1, 2, 10 -> median 2 (mean would be 4.33)
+    e, base = op.erd_median_run(p, times)
+    assert np.allclose(base, [2.0])
+    assert np.allclose(e[0], -50.0) and np.allclose(e[1], 0.0) and np.allclose(e[2], 400.0)
+    q = np.ones((2, 1, len(times)))
+    task = (times >= 1.0) & (times <= 3.5)
+    q[:, 0, task] = 0.5                                             # 50 % drop in the task: baseline includes it -> compressed ERD
+    e2, base2 = op.erd_median_run(q, times)
+    frac = task[whole].mean()
+    assert abs(base2[0] - (1 - 0.5 * frac)) < 1e-9
+    assert np.allclose(e2[0, 0, task], (0.5 / base2[0] - 1) * 100)  # a real 50 % drop shows as about -27 %
+    assert -30.0 < e2[0, 0, task].mean() < -25.0
+
+
 def test_band_power_epochs_sees_a_mu_drop():
     fs, dur = op.FS, 60.0
     ts = np.arange(int(dur * fs)) / fs

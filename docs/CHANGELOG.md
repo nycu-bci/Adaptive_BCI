@@ -20,6 +20,11 @@ Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_onli
   - Output: topomaps (both hands / left / right, change vs the start), the saliency spectrum, region and band shares, and the top channels.
   - Each model's window accuracy is also reported. For the final checkpoints it is in-sample, because they were trained on these trials.
   - Tests: `test_online_performance.py` 12/12.
+- **ERD baseline now `median` by default** (`--erd_baseline median|prestart`). This is the method from `else/neuro_analysis/erd_topomap_analysis.py`.
+  - Baseline: per run and channel, the median over trials of the whole-trial power, 0–4 s after START, task included. Task window: 1.0–3.5 s.
+  - The baseline contains the task, so ERD is compressed (a real 50% drop shows as about −27%). It's also biased upwards. The left − right difference is the reliable part.
+- **Saliency topomap:** the final − start columns are removed.
+- **Firing timeline:** one square per trial, as scored online, instead of rolling accuracy. One row per model; finetunes above the row, the other gate's would-be fires below. Tests 13/13.
 
 ## 2026-11-30 (online: a separate finetune gate for each model)
 

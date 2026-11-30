@@ -39,12 +39,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from wald_sprt_explainer import SURFACE, INK, INK2, MUTED, GRID, MODEL_COLOR, style, header, PY_DIR
+from wald_sprt_explainer import SURFACE, INK, INK2, MUTED, GRID, MODEL_COLOR, NEUTRAL_DARK, style, header, PY_DIR
 
 DATA = os.path.join(PY_DIR, "main", "real_time_data")
 MODELS = ("A", "B")
 BLOCK = 4
-ROLL = 8
 WIN = 8
 FS = 500
 BANDS = {"mu": (8.0, 13.0), "beta": (13.0, 30.0)}
@@ -52,6 +51,15 @@ CLASSES = {1: "left", 0: "right"}
 EPOCH = (-2.0, 5.0)
 BASE_WIN = (-1.5, -0.5)
 TASK_WIN = (0.5, 3.0)
+# median: the method of else/neuro_analysis/erd_topomap_analysis.py. Per run and channel, baseline = median over the run's
+# trials of the band power over the whole trial (0-4 s after START, task included); ERD per trial vs that, then averaged.
+MEDIAN_TRIAL_WIN = (0.0, 4.0)
+MEDIAN_TASK_WIN = (1.0, 3.5)
+ERD_METHODS = {
+    "median": {"task": MEDIAN_TASK_WIN, "desc": f"baseline = per run and channel, median over trials of the band power over the "
+                                                f"whole trial ({MEDIAN_TRIAL_WIN[0]:g}-{MEDIAN_TRIAL_WIN[1]:g} s after START, task included)"},
+    "prestart": {"task": TASK_WIN, "desc": f"baseline = {BASE_WIN[0]:g} to {BASE_WIN[1]:g} s before START, ratio of the trial means"},
+}
 SMOOTH_S = 0.2
 BAD_RATIO = 4.0  # a channel whose median baseline band power is > this x the median channel is flagged
 LINE_RE = re.compile(r"Trial\s+(\d+)\s+(START|CUT|WRONG_CUT|END):\s*([\d.]+)(.*)")
@@ -257,6 +265,14 @@ def erd_from_power(power, times, labels, base=BASE_WIN):
     return out
 
 
+def erd_median_run(power, times, trial_win=MEDIAN_TRIAL_WIN):
+    """power (n_trials, ch, t) of one run -> (per-trial ERD % (n_trials, ch, t), baseline (ch,)).
+    Baseline per channel = median over the run's trials of each trial's mean power in trial_win (task included)."""
+    tw = (times >= trial_win[0]) & (times <= trial_win[1])
+    base = np.median(power[:, :, tw].mean(axis=2), axis=0)
+    return (power - base[None, :, None]) / base[None, :, None] * 100.0, base
+
+
 def band_power_epochs(x, ts, starts, band, fs=FS, epoch=EPOCH):
     """x (n, ch) raw uV, ts (n,) s since record start, starts: START times on the same clock.
     Band-pass (zero-phase FIR), common average reference, squared Hilbert envelope, epochs around START.
@@ -293,10 +309,14 @@ def broadband_reject(x, ts, starts, limit_uv, fs=FS, epoch=EPOCH):
     return bad
 
 
-def session_erd(sess, cache_dir, reject_uv):
-    """-> (erd {band: {label: (ch, t)}}, times, ch_names, n per label, n rejected) pooled over the session's runs."""
+def session_erd(sess, cache_dir, reject_uv, method="median"):
+    """-> (erd {band: {label: (ch, t)}}, times, ch_names, n per label, n rejected, flagged channels) for the session's runs.
+    method "median": per-run median baseline (erd_median_run), per-trial ERD averaged per class;
+    method "prestart": pre-START baseline on the pooled trials (erd_from_power)."""
     from errp_analysis import load_run, CH
     pw = {b: [] for b in BANDS}
+    sums = {b: {} for b in BANDS}
+    bases = {b: [] for b in BANDS}
     labels, n_rej, times = [], 0, None
     for run in sess["runs"]:
         r = load_run(run["dir"], cache_dir)
@@ -310,15 +330,32 @@ def session_erd(sess, cache_dir, reject_uv):
         for b, band in BANDS.items():
             p, times, ok = band_power_epochs(r["data"], r["ts"], starts, band)
             keep = [k for k, j in enumerate(ok) if j not in bad]
-            pw[b].append(p[keep])
+            p = p[keep]
             kept_sets.append([ok[k] for k in keep])
+            run_labels = np.array([trials[ok[k]]["label"] for k in keep])
+            if method == "median":
+                if not len(p):
+                    continue
+                e, base = erd_median_run(p, times)
+                bases[b].append(base)
+                for lab in CLASSES:
+                    m = run_labels == lab
+                    if m.any():
+                        sums[b][lab] = sums[b].get(lab, 0) + e[m].sum(axis=0)
+            else:
+                pw[b].append(p)
+                bm = (times >= BASE_WIN[0]) & (times <= BASE_WIN[1])
+                if len(p):
+                    bases[b].append(p[:, :, bm].mean(axis=(0, 2)))
         labels += [trials[j]["label"] for j in kept_sets[0]]
     if not labels:
         return None
-    erd = {b: erd_from_power(np.concatenate(pw[b]), times, labels) for b in BANDS}
     counts = {lab: labels.count(lab) for lab in CLASSES}
-    bm = (times >= BASE_WIN[0]) & (times <= BASE_WIN[1])
-    flagged = {b: flag_channels(np.concatenate(pw[b])[:, :, bm].mean(axis=(0, 2)), CH) for b in BANDS}
+    if method == "median":
+        erd = {b: {lab: sums[b][lab] / counts[lab] for lab in CLASSES if counts[lab]} for b in BANDS}
+    else:
+        erd = {b: erd_from_power(np.concatenate(pw[b]), times, labels) for b in BANDS}
+    flagged = {b: flag_channels(np.mean(bases[b], axis=0), CH) for b in BANDS}
     return erd, times, CH, counts, n_rej, flagged
 
 
@@ -455,31 +492,20 @@ def fig_saliency(res, ch, ckpts, title, path_topo, path_spec):
     info = mne.create_info(ch, FS, "eeg")
     info.set_montage(mne.channels.make_standard_montage("standard_1020"), on_missing="ignore")
     names = [n for n in ("start", "final A", "final B") if n in res]
-    diffs = [n for n in ("final A", "final B") if n in res and "start" in res]
     vmax = max(res[n]["spatial"][k].max() for n in names for k in ("all", 0, 1))
-    dmax = max([np.abs(res[n]["spatial"]["all"] - res["start"]["spatial"]["all"]).max() for n in diffs] or [1e-9])
-    ncol = len(names) + len(diffs)
-    fig, axes = plt.subplots(3, ncol, figsize=(2.6 * ncol + 1.2, 8.4), squeeze=False)
+    ncol = len(names)
+    fig, axes = plt.subplots(3, ncol, figsize=(2.9 * ncol + 1.4, 8.4), squeeze=False)
     for j, n in enumerate(names):
         for i, (k, lab) in enumerate((("all", "both hands"), (1, "left hand"), (0, "right hand"))):
             im, _ = mne.viz.plot_topomap(res[n]["spatial"][k], info, axes=axes[i, j], show=False, cmap="Purples",
                                          vlim=(0, vmax), contours=0)
             axes[i, j].set_title(f"{n} ({os.path.basename(ckpts[n])})\n{lab}, acc {res[n]['acc'] * 100:.0f}%" if i == 0
                                  else lab, fontsize=9)
-    for j, n in enumerate(diffs, start=len(names)):
-        imd, _ = mne.viz.plot_topomap(res[n]["spatial"]["all"] - res["start"]["spatial"]["all"], info, axes=axes[0, j],
-                                      show=False, cmap="RdBu_r", vlim=(-dmax, dmax), contours=0)
-        axes[0, j].set_title(f"{n} - start\nboth hands", fontsize=9)
-        for i in (1, 2):
-            axes[i, j].axis("off")
     header(fig, f"{title}: saliency (SmoothGrad, true class)",
-           "share of mean |saliency| per channel (each map sums to 1); acc = offline accuracy on the same 1 s windows "
-           "(in-sample for the final models, they were trained on these trials)\n"
-           "red / blue = more / less than the starting model")
-    fig.subplots_adjust(top=0.84, right=0.88, hspace=0.35)
-    fig.colorbar(im, cax=fig.add_axes([0.9, 0.42, 0.012, 0.3]), label="share of saliency")
-    if diffs:
-        fig.colorbar(imd, cax=fig.add_axes([0.9, 0.08, 0.012, 0.25]), label="change vs start")
+           "share of mean |saliency| per channel (each map sums to 1)\n"
+           "acc = offline accuracy on the same 1 s windows (in-sample for the final models, they were trained on these trials)")
+    fig.subplots_adjust(top=0.84, right=0.86, hspace=0.35)
+    fig.colorbar(im, cax=fig.add_axes([0.89, 0.3, 0.015, 0.4]), label="share of saliency")
     fig.savefig(path_topo, dpi=150)
     plt.close(fig)
 
@@ -503,14 +529,6 @@ def fig_saliency(res, ch, ckpts, title, path_topo, path_spec):
 
 
 # ---------------- figures ----------------
-def rolling(oks, k=ROLL):
-    out = []
-    for i in range(len(oks)):
-        s = [o for o in oks[max(0, i - k + 1):i + 1] if o is not None]
-        out.append(sum(s) / len(s) if len(s) >= k // 2 else np.nan)
-    return np.array(out)
-
-
 def fig_runs(sessions, path, subject):
     fig, ax = plt.subplots(figsize=(9, 4.2))
     labels, x = [], 0
@@ -536,38 +554,56 @@ def fig_runs(sessions, path, subject):
 
 
 def fig_timeline(sessions, cf, path, subject):
+    """Per run: each model's online result per trial (filled = right, grey = wrong, as scored online), finetunes above
+    the row (filled triangle), where the other gate would have fired below the row (hollow triangle)."""
+    from matplotlib.lines import Line2D
     rows = [(s, r) for s in sessions for r in s["runs"]]
-    fig, axes = plt.subplots(len(rows), 1, figsize=(10, 1.9 * len(rows) + 2.0), squeeze=False, sharex=True)
+    h = 1.6 * len(rows) + 2.0
+    fig, axes = plt.subplots(len(rows), 1, figsize=(11, h), squeeze=False, sharex=True)
+    ypos = {"A": 1.9, "B": 0.0}
     for ax, (sess, run) in zip(axes[:, 0], rows):
         n = len(run["trials"])
-        for k, m in enumerate(MODELS):
+        for b in range(BLOCK, n, BLOCK):
+            ax.axvline(b - 0.5, color=GRID, lw=0.8, zorder=0)
+        for m in MODELS:
+            y = ypos[m]
             oks = [t[f"ok_{m}"] for t in run["trials"]]
-            ax.plot(np.arange(n), rolling(oks) * 100, color=MODEL_COLOR[m], lw=2, label=f"{m} ({sess['gates'][m]})")
-            y = 104 + 7 * k
+            right = [i for i, o in enumerate(oks) if o]
+            wrong = [i for i, o in enumerate(oks) if o is False]
+            ax.scatter(right, [y] * len(right), marker="s", s=34, color=MODEL_COLOR[m], lw=0, zorder=2)
+            ax.scatter(wrong, [y] * len(wrong), marker="s", s=34, color=NEUTRAL_DARK, lw=0, zorder=2)
             for f in fires(run, m):
-                ax.plot(f["after"], y, "v", color=MODEL_COLOR[m], ms=8)
+                ax.plot(f["after"] + 0.5, y + 0.42, "v", color=MODEL_COLOR[m], ms=7, zorder=3)
             for i in cf.get((sess["name"], run["name"], m), []):
-                ax.plot(i, y, "v", color=MODEL_COLOR[m], ms=8, mfc=SURFACE, mew=1.5)
-        ax.set_ylim(0, 116)
-        ax.set_yticks([0, 50, 100])
-        ax.text(1.005, 0.5, f"{sess['name']} {run['name']}", transform=ax.transAxes, fontsize=9, color=INK2, va="center")
-        ax.axhline(50, color=MUTED, lw=0.8, ls=":")
-    from matplotlib.lines import Line2D
-    handles = [Line2D([], [], color=MODEL_COLOR[m], lw=2, label=f"{m} ({sessions[0]['gates'][m]}) rolling accuracy") for m in MODELS]
-    handles += [Line2D([], [], ls="", marker="v", color=INK2, ms=8, label="finetune"),
-                Line2D([], [], ls="", marker="v", color=INK2, mfc=SURFACE, mew=1.5, ms=8, label="other gate would fire")]
-    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 1 - 1.45 / (1.9 * len(rows) + 2.0)), ncol=4, frameon=False, fontsize=8.5)
-    axes[-1, 0].set_xlabel("trial in run")
-    fig.text(0.01, 0.45, f"rolling accuracy, {ROLL} trials (%)", rotation=90, color=INK2, fontsize=9.5)
-    header(fig, f"sub{subject}: finetune firing times",
-           "filled triangle = finetune that happened; hollow = where the other gate would have fired on the same trials\n"
-           "(block model: SPRT replayed on its trials; SPRT model: the block rule replayed)")
-    fig.subplots_adjust(top=1 - 1.95 / (1.9 * len(rows) + 2.0), left=0.07, right=0.9, hspace=0.3)
+                ax.plot(i + 0.5, y - 0.42, "^", color=MODEL_COLOR[m], ms=7, mfc=SURFACE, mew=1.3, zorder=3)
+        live = max(MODELS, key=lambda m: sum(t["live"] == m for t in run["trials"]))
+        acc = {m: accuracy(run["trials"], m)[0] for m in MODELS}
+        ax.text(1.008, 0.5, f"{sess['name']} {run['name']}\nA {acc['A'] * 100:.0f}%  B {acc['B'] * 100:.0f}%\nlive {live}",
+                transform=ax.transAxes, fontsize=8.5, color=INK2, va="center")
+        ax.set_ylim(-0.75, 2.65)
+        ax.set_yticks([ypos[m] for m in MODELS], [f"{m} ({sess['gates'][m]})" for m in MODELS], fontsize=8.5)
+        ax.tick_params(axis="y", length=0)
+        ax.grid(False)
+        for sp in ("left", "right", "top"):
+            ax.spines[sp].set_visible(False)
+    axes[-1, 0].set_xlabel("trial in run (grid lines = 4-trial blocks)")
+    axes[-1, 0].set_xlim(-1, max(len(r["trials"]) for _, r in rows))
+    handles = [Line2D([], [], ls="", marker="s", ms=7, color=MODEL_COLOR["A"], label="A right"),
+               Line2D([], [], ls="", marker="s", ms=7, color=MODEL_COLOR["B"], label="B right"),
+               Line2D([], [], ls="", marker="s", ms=7, color=NEUTRAL_DARK, label="wrong"),
+               Line2D([], [], ls="", marker="v", ms=7, color=INK2, label="finetune (after this trial)"),
+               Line2D([], [], ls="", marker="^", ms=7, color=INK2, mfc=SURFACE, mew=1.3, label="other gate would fire")]
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 1 - 1.45 / h), ncol=5, frameon=False, fontsize=8.5)
+    header(fig, f"sub{subject}: online trial results and finetune firing times",
+           "each square = one trial as scored online (live model: Unity's cut; background model: its replayed vote)\n"
+           "hollow triangles: block model = SPRT replayed on its trials; SPRT model = block rule replayed")
+    fig.subplots_adjust(top=1 - 1.9 / h, left=0.09, right=0.9, hspace=0.35)
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
 
-def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0):
+def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0, method="median"):
+    task_win, desc = ERD_METHODS[method]["task"], ERD_METHODS[method]["desc"]
     import mne
     from matplotlib.colors import TwoSlopeNorm
     from scipy.ndimage import uniform_filter1d
@@ -581,14 +617,13 @@ def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0):
             im = ax.imshow(uniform_filter1d(erd[b][lab], smooth, axis=1)[:, ::step], aspect="auto", cmap="RdBu_r", norm=norm, interpolation="nearest",
                            extent=[times[0], times[-1], len(ch) - 0.5, -0.5])
             ax.set_title(f"{b} {BANDS[b][0]:g}-{BANDS[b][1]:g} Hz, {CLASSES[lab]} hand (n={counts[lab]})", fontsize=10)
-            for t0 in (0.0, TASK_WIN[0], TASK_WIN[1]):
+            for t0 in (0.0, task_win[0], task_win[1]):
                 ax.axvline(t0, color=INK, lw=0.8, ls="-" if t0 == 0 else "--")
             ax.set_yticks(range(len(ch)), ch, fontsize=7)
     for ax in axes[-1]:
         ax.set_xlabel("time from START (s)")
-    header(fig, f"{title}: ERD, channel x time",
-           f"band power vs baseline {BASE_WIN[0]:g} to {BASE_WIN[1]:g} s before START, {SMOOTH_S * 1000:g} ms moving average; "
-           "blue = power drop (ERD); dashed = task window used for topomaps")
+    header(fig, f"{title}: ERD, channel x time ({method} baseline)",
+           f"{desc};\n{SMOOTH_S * 1000:g} ms moving average; blue = power below baseline (ERD); dashed = task window used for topomaps")
     fig.subplots_adjust(top=0.88, right=0.86)
     fig.colorbar(im, cax=fig.add_axes([0.89, 0.3, 0.015, 0.4]), label="ERD / ERS (%)")
     fig.savefig(path_ct, dpi=150)
@@ -596,7 +631,7 @@ def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0):
 
     info = mne.create_info(ch, FS, "eeg")
     info.set_montage(mne.channels.make_standard_montage("standard_1020"), on_missing="ignore")
-    tm = (times >= TASK_WIN[0]) & (times <= TASK_WIN[1])
+    tm = (times >= task_win[0]) & (times <= task_win[1])
     fig, axes = plt.subplots(2, 3, figsize=(10, 7))
     for i, b in enumerate(BANDS):
         vals = {lab: erd[b][lab][:, tm].mean(axis=1) for lab in CLASSES}
@@ -604,8 +639,8 @@ def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0):
         for j, (v, name) in enumerate(panels):
             im, _ = mne.viz.plot_topomap(v, info, axes=axes[i, j], show=False, cmap="RdBu_r", vlim=(-vmax, vmax), contours=0)
             axes[i, j].set_title(f"{b}: {name}", fontsize=10)
-    header(fig, f"{title}: ERD topomaps", f"mean over {TASK_WIN[0]:g}-{TASK_WIN[1]:g} s after START; left - right: "
-                                         "right-hand MI should give blue over C3 (left), left-hand MI over C4 (right)")
+    header(fig, f"{title}: ERD topomaps ({method} baseline)", f"mean over {task_win[0]:g}-{task_win[1]:g} s after START; {desc}\n"
+           "left - right: right-hand MI should give blue over C3 (left), left-hand MI over C4 (right)")
     fig.subplots_adjust(top=0.85, right=0.86)
     fig.colorbar(im, cax=fig.add_axes([0.89, 0.3, 0.015, 0.4]), label="ERD / ERS (%)")
     fig.savefig(path_topo, dpi=150)
@@ -624,6 +659,8 @@ def main():
     ap.add_argument("--out", default="")
     ap.add_argument("--no_erd", action="store_true")
     ap.add_argument("--no_saliency", action="store_true")
+    ap.add_argument("--erd_baseline", choices=list(ERD_METHODS), default="median",
+                    help="median = erd_topomap_analysis.py method (per-run median whole-trial power, task included); prestart = -1.5 to -0.5 s before START")
     ap.add_argument("--reject_uv", type=float, default=200.0, help="ERD: drop trials whose 1-40 Hz peak-to-peak exceeds this on > 1/4 of channels; 0 = keep all")
     ap.add_argument("--threshold", type=float, default=0.75, help="block rule run-accuracy threshold for the replay")
     args = ap.parse_args()
@@ -735,16 +772,21 @@ def main():
     fig_timeline(sessions, cf, os.path.join(out, "p2_firing_timeline.png"), subject)
 
     if not args.no_erd:
-        L.append(f"6) ERD (task {TASK_WIN[0]:g}-{TASK_WIN[1]:g} s vs baseline {BASE_WIN[0]:g} to {BASE_WIN[1]:g} s before START, CAR; "
+        task_win = ERD_METHODS[args.erd_baseline]["task"]
+        L.append(f"6) ERD, {args.erd_baseline} baseline: task {task_win[0]:g}-{task_win[1]:g} s after START; {ERD_METHODS[args.erd_baseline]['desc']}")
+        if args.erd_baseline == "median":
+            L.append("   note: the baseline contains the task window, so ERD is compressed towards 0, and dividing by a median biases "
+                     "values upwards (power is right-skewed); left - right differences are the most reliable part")
+        L.append(f"   (CAR; "
                  f"rejection: 1-40 Hz peak-to-peak > {args.reject_uv:g} uV on > 1/4 of channels)")
         cache = os.path.join(out, "_eeg_cache")
         for sess in sessions:
-            res = session_erd(sess, cache, args.reject_uv)
+            res = session_erd(sess, cache, args.reject_uv, args.erd_baseline)
             if res is None:
                 L.append(f"   {sess['name']}: no EEG")
                 continue
             erd, times, ch, counts, n_rej, flagged = res
-            tm = (times >= TASK_WIN[0]) & (times <= TASK_WIN[1])
+            tm = (times >= task_win[0]) & (times <= task_win[1])
             L.append(f"   {sess['name']}: trials left {counts[1]}, right {counts[0]}, rejected {n_rej}")
             for b in BANDS:
                 if flagged[b]:
@@ -759,7 +801,8 @@ def main():
                 L.append(f"     {b:4s} ERD %  left hand: C3 {v[1][c3]:+6.1f} C4 {v[1][c4]:+6.1f} | right hand: C3 {v[0][c3]:+6.1f} "
                          f"C4 {v[0][c4]:+6.1f}  (expected: right hand -> C3 more negative, left hand -> C4 more negative)")
             fig_erd(erd, times, ch, counts, f"sub{subject} {sess['name']}",
-                    os.path.join(out, f"erd_chan_time_{sess['name']}.png"), os.path.join(out, f"erd_topomap_{sess['name']}.png"))
+                    os.path.join(out, f"erd_chan_time_{sess['name']}.png"), os.path.join(out, f"erd_topomap_{sess['name']}.png"),
+                    method=args.erd_baseline)
 
     if not args.no_saliency:
         L.append("")
