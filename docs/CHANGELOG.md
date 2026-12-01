@@ -5,11 +5,12 @@ Dated change log for the A/B online system. Newest first. Links point to the cha
 ## 2026-12-01 (analysis: SPRT accuracy figure; explainer on SPRT-era sessions)
 
 - [online_performance.py](../python/analysis/online_performance.py) `p3_sprt_accuracy.png` (`fig_sprt_accuracy`, `sprt_steps`, `sprt_stretches`, `fire_points`, `sprt_bounds`):
-  - Each panel shows one session × one model. Each line is one stretch of the finetune-gate SPRT between resets, plotted as accuracy over the scored trials since the reset.
-  - The finetune and good lines are the accuracies at which the SPRT decides. Both approach the break-even accuracy, 76 % at 0.65 / 0.85.
-  - Triangles mark the real finetunes.
-  - The SPRT model uses the online walk from `sprt_trials.csv`, without its stale trials. The block model uses the SPRT replayed on its trials and never acted on.
-  - A real finetune is placed at its decision: for the SPRT model, its finetune end; for the block model, its 4-trial block end. The placement does not use the save, because a save can include trials that ended after the decision.
+  - One panel per run.
+  - The line is the SPRT-gated model's accuracy since the last SPRT reset, connected over the run's trials. It comes from the online walk in `sprt_trials.csv`; stale trials are not counted, so they leave gaps.
+  - Each stretch has its own finetune and good lines, drawn as accuracies. They tighten towards the break-even accuracy, 76 % at 0.65 / 0.85.
+  - × marks the model's finetunes and ● marks "good".
+  - Triangles above the plot mark the block-gated model's real finetunes, at the 4-trial block end where its rule decided.
+  - Finetunes are placed at their decision, not at the save, because a save can include trials that ended after the decision.
 - [wald_sprt_explainer.py](../python/analysis/wald_sprt_explainer.py) now works on SPRT-era sessions:
   - Only `run<N>` folders are read.
   - The replay starts with the first trial's live model.

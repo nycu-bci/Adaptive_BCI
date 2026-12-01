@@ -307,9 +307,11 @@ def test_fire_points_go_to_the_decision_not_to_later_saved_trials():
           {"idx": [3, 4, 5, 6, 7], "n": [1, 2, 3, 4, 5], "acc": [1.0, 1.0, 1.0, 0.75, 0.8], "end": "open"}]
     run = {"trials": trials, "blocks": [{"n_trials": "4", "ft_A": "1"}, {"n_trials": "4", "ft_A": "1"}]}
     # SPRT model: decision at trial 2, save covered trial 3 too -> placed on the finetune end (3, 1/3); 2nd has no decision
-    assert op.fire_points(run, "A", "sprt", st) == ([(3, 1 / 3)], 1)
-    # block model: fires after trials 3 and 7 (block ends) -> last counted trial up to the block end
-    assert op.fire_points(run, "A", "block", st) == ([(1, 1.0), (5, 0.8)], 0)
+    assert op.fire_points(run, "A", "sprt", st) == ([(2, 3, 1 / 3)], 1)
+    # block model: fires after trials 3 and 7 -> at those block ends (n / acc from the last counted trial up to there)
+    assert op.fire_points(run, "A", "block", st) == ([(3, 1, 1.0), (7, 5, 0.8)], 0)
+    run["blocks"][1]["n_trials"] = "3"                      # save after trial 6: the block end at or before it is trial 3
+    assert op.fire_points(run, "A", "block", []) == ([(3, None, None), (3, None, None)], 0)
 
 
 @with_session
