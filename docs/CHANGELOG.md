@@ -15,6 +15,7 @@ Dated change log for the A/B online system. Newest first. Links point to the cha
     - Fixed regions for finetune (≤ −1.56) and good (≥ +2.77).
     - Online, the score also goes back to 0 when a finetune is applied. That can be a trial or two after the decision when trials are scored in a batch. The logged score is therefore read rather than recomputed.
     - Only counted trials are drawn. The line is split wherever the score was reset (`score_segments`), and each segment starts from 0. Stale trials (voted by the old weights while the new ones loaded, not counted online) and unscored trials are left as gaps.
+    - Trials scored in the same batch right after a finetune decision are also drawn as gaps. Online they are logged as counted, but the reset when the new weights load discards them, so they are effectively stale. In sub06 these are ses2 run3 trial 9 and ses3 run2 trials 5 and 41.
   - One figure per session: `p3_sprt_accuracy_ses{N}.png`.
   - No subtitle and no per-run text. Each accuracy line has its final value labelled at its last point (`end_label_y` pushes close labels apart).
 - [wald_sprt_explainer.py](../python/analysis/wald_sprt_explainer.py) now works on SPRT-era sessions:

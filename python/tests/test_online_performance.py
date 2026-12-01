@@ -317,8 +317,11 @@ def test_score_segments_restart_where_the_score_was_reset():
     sc = [(0, -2.048, True, "finetune", False), (1, 0.268, True, "", True), (3, 0.268, True, "", True),
           (4, 0.537, True, "", True)]
     segs = op.score_segments(sc, 0.65, 0.85)
-    assert [[p[0] for p in s] for s in segs] == [[-0.5, 0], [0.5, 1], [2.5, 3, 4]]
-    assert segs[2][0] == (2.5, 0.0) and segs[2][-1] == (4, 0.537)
+    # trial 1's segment ends without a decision and was reset again -> dropped (drawn like a stale trial)
+    assert [[p[0] for p in s] for s in segs] == [[-0.5, 0], [2.5, 3, 4]]
+    assert segs[1][0] == (2.5, 0.0) and segs[1][-1] == (4, 0.537)
+    # the run's last segment stays even without a decision
+    assert [[p[0] for p in s] for s in op.score_segments(sc[:2], 0.65, 0.85)] == [[-0.5, 0], [0.5, 1]]
 
 
 def test_end_label_y_pushes_close_labels_apart():

@@ -714,13 +714,17 @@ def score_segments(scores, p0, p1, tol=0.002):
     from 0, and the stale trials before it are left as a gap."""
     import math
     w, l = math.log(p1 / p0), math.log((1 - p1) / (1 - p0))
-    segs = []
-    for i, v, _, _, ok in scores:
+    segs, ends = [], []
+    for i, v, _, dec, ok in scores:
         step = w if ok else l
         if not segs or abs(v - step) < tol:
             segs.append([(i - 0.5, 0.0)])
+            ends.append("")
         segs[-1].append((i, v))
-    return segs
+        ends[-1] = dec
+    # a segment that ends without a decision but is followed by another was thrown away by a second reset: trials scored
+    # in the same batch right after a finetune decision, reset again when the new weights loaded -> drawn as stale (gap)
+    return [s for k, s in enumerate(segs) if k == len(segs) - 1 or ends[k] in ("finetune", "good")]
 
 
 def end_label_y(values, min_gap=7.0):
