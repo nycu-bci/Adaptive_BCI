@@ -311,7 +311,7 @@ class EEGFineTunePipeline:
         self.tcp_server = tcp_server
         self.slots = {
             "A": _ModelSlot("A", "cA_", 42),
-            "B": _ModelSlot("B", "cB_", 43),
+            "B": _ModelSlot("B", "cB_", 42),
         }
         self.streak = 0
         self.block = 0

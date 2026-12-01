@@ -305,7 +305,7 @@ main loop 每 1 秒檢查一次旗標：
   - 只要有一個模型用 SPRT 就走上面每個 trial 的路徑；兩個都是 `"block"` 時完全是舊路徑。
   - `block` 的模型在每個 4-trial block 結束時用舊規則判斷 (本 block 至少錯 1 個，且本 run 累計正確率 < `finetune_acc_threshold`)，用的是完整的 4 個 trial，即使 block 中途因為另一個模型微調而存過檔。
   - `block` 模型的 SPRT 仍照算、寫進 `sprt_trials.csv`，決定記為 `shadow_finetune` / `shadow_good`，不會執行 (參數檢討用)。
-  - 比較兩種 gate 時：`cA_000` / `cB_000` 要相同 (2026-11-30 起相同，原本的 32 通道隨機 B 備份為 `checkpoint_main/SCCNet_32_random.pth`)、live 固定 (`--live_model A`)，並在受試者之間交換 A/B 的 gate (平衡 live 與背景的計分方式，以及 A、B 不同的訓練亂數種子 42 / 43)。
+  - 比較兩種 gate 時：`cA_000` / `cB_000` 要相同 (2026-11-30 起相同，原本的 32 通道隨機 B 備份為 `checkpoint_main/SCCNet_32_random.pth`)、live 固定 (`--live_model A`)，並在受試者之間交換 A/B 的 gate (平衡 live 與背景的計分方式，2026-12-01 前的 session A、B 的 shuffle 種子不同 (42 / 43)，之後兩者都是 42)。
 - 分數在每個 run 開始、以及該模型微調完成後歸零；新權重載入之前投票的 trial 記為 `stale`，不算進新模型。
 - live 模型切換 (`--live_model auto`) 仍然只在 4-trial block 結束時，用這 4 個 trial 的分數判斷。
 - 參數 `sprt_p0` / `sprt_p1` / `sprt_alpha` / `sprt_beta` (預設 0.65 / 0.85 / 0.05 / 0.2)：對 +0.268、錯 −0.847；分數從 0 開始時，2 個 trial 連錯就微調、11 個連對判定夠好；正確率約 76% 時分數不會往任何一邊走。選 76% 是因為 F2 反事實分析：run 正確率低於 0.75 時微調平均 +2.6 pp，0.80 以上約 0 (2026-11-17 之前是 0.5 / 0.75，約 63%，微調太少)。收集資料後要重新檢查 (`docs/known_issues.md` M5)。

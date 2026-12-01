@@ -2,6 +2,11 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-12-01 (online: model B shuffle seed 43 -> 42)
+
+- [EEG_Train.py](../python/main/EEG/EEG_Train.py) `_ModelSlot("B", "cB_", 42)`: A and B now use the same finetune DataLoader shuffle seed, so the only designed difference between them is the finetune gate. The training is still not identical, because dropout draws from the shared global RNG while A and B train in parallel threads.
+- Sessions recorded before this used B = 43. [retrain_common.py](../python/analysis/finetune_eval/retrain_common.py) `GEN_SEED` keeps 43 so it can reproduce those sessions.
+
 ## 2026-11-30 (analysis: `online_performance.py`)
 
 Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_online_performance.py` 9/9.
