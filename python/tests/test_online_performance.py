@@ -295,21 +295,20 @@ def test_sprt_bounds_match_the_gate_decisions():
 def test_sprt_scores_replay_adds_up_and_restarts_after_a_decision():
     trials = [{"trial": i, "ok_B": o} for i, o in enumerate((True, None, False, False, False, True))]
     sc = op.sprt_scores({"trials": trials, "sprt": []}, "B", "block", (0.65, 0.85, 0.05, 0.2))
-    assert [x[0] for x in sc] == [0, 2, 3, 4, 5]
-    assert [round(x[1], 3) for x in sc] == [0.268, -0.579, -1.426, -2.274, 0.268]   # right, wrong x3 -> finetune
-    assert sc[3][3] == "finetune" and [len(s) for s in op.score_segments(sc)] == [5, 2]
+    assert [x[0] for x in sc] == [0, 1, 2, 3, 4, 5] and [x[2] for x in sc] == [True, False, True, True, True, True]
+    assert [round(x[1], 3) for x in sc] == [0.268, 0.268, -0.579, -1.426, -2.274, 0.268]   # right, -, wrong x3 -> finetune
+    assert sc[4][3] == "finetune"
 
 
-def test_sprt_scores_online_rows_and_segments_restart_where_the_score_was_reset():
-    # online: decision at trial 8, trial 9 still counted (batched), reset when the finetune was applied, 10-11 stale
+def test_sprt_scores_online_rows_keep_stale_trials_at_the_logged_score():
+    # online: decision at trial 8, trial 9 still counted (batched), reset when the finetune was applied, 10 stale at 0
     rows = [("8", "0", "-0.847", "-2.048", "finetune"), ("9", "1", "0.268", "0.268", ""), ("10", "1", "0.000", "0.000", "stale"),
             ("12", "1", "0.268", "0.268", ""), ("13", "1", "0.268", "0.537", "")]
     run = {"trials": [{"trial": t} for t in (8, 9, 10, 12, 13)],
            "sprt": [{"trial": t, "model": "A", "correct": c, "step": s, "score": v, "decision": d} for t, c, s, v, d in rows]}
     sc = op.sprt_scores(run, "A", "sprt", (0.65, 0.85, 0.05, 0.2))
-    assert [x[0] for x in sc] == [0, 1, 3, 4] and sc[0][3] == "finetune"
-    segs = op.score_segments(sc)
-    assert [[p[0] for p in s] for s in segs] == [[-0.5, 0], [0.5, 1], [2.5, 3, 4]]
+    assert [x[0] for x in sc] == [0, 1, 2, 3, 4] and sc[0][3] == "finetune"
+    assert [x[2] for x in sc] == [True, True, False, True, True] and sc[2][1] == 0.0
 
 
 def test_run_accuracy_is_cumulative_over_scored_trials():

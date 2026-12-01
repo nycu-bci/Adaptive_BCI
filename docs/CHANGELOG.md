@@ -13,7 +13,8 @@ Dated change log for the A/B online system. Newest first. Links point to the cha
   - **Strip below:**
     - The SPRT model's score, read from the online score column of `sprt_trials.csv`.
     - Fixed regions for finetune (≤ −1.56) and good (≥ +2.77).
-    - Online, the score also goes back to 0 when a finetune is applied. That can be a trial or two after the decision when trials are scored in a batch. The logged score is therefore read rather than recomputed, and a new segment starts wherever a step started from 0.
+    - Online, the score also goes back to 0 when a finetune is applied. That can be a trial or two after the decision when trials are scored in a batch. The logged score is therefore read rather than recomputed.
+    - Every logged trial is drawn as one continuous line. Stale trials, voted by the old weights while the new ones loaded, are hollow points at their logged score (0); they are not counted.
 - [wald_sprt_explainer.py](../python/analysis/wald_sprt_explainer.py) now works on SPRT-era sessions:
   - Only `run<N>` folders are read.
   - The replay starts with the first trial's live model.

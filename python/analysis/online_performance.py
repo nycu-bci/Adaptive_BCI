@@ -684,38 +684,26 @@ def sprt_bounds(n, p0, p1, alpha, beta):
 
 
 def sprt_scores(run, model, gate, sp):
-    """-> [(trial index, score right after the step, step, decision)] for the counted trials of one run.
-    SPRT model: the online score column of sprt_trials.csv. Online the score also goes back to 0 when a finetune is
-    applied, which can be a trial or two after the decision (trials ending meanwhile are scored first), so it is read,
-    not recomputed. Other models: the replay of sprt_steps (back to 0 at each decision)."""
+    """-> [(trial index, score after the trial, counted, decision)] for every trial of one run.
+    SPRT model: the online rows of sprt_trials.csv, read rather than recomputed (online the score also goes back to 0
+    when a finetune is applied, which can be a trial or two after the decision). Stale trials (voted by the old weights
+    while the new ones loaded) and unscored trials are logged with step 0 and the current score; counted = False.
+    Other models: the replay of sprt_steps (back to 0 at each decision; the row shows the value that crossed)."""
     import math
     if gate == "sprt" and run["sprt"]:
         pos = {t["trial"]: i for i, t in enumerate(run["trials"])}
-        return [(pos[int(r["trial"])], float(r["score"]), float(r["step"]), r["decision"]) for r in run["sprt"]
-                if r["model"] == model and r["decision"] != "stale" and r["correct"] != "" and int(r["trial"]) in pos]
+        return [(pos[int(r["trial"])], float(r["score"]), r["decision"] != "stale" and r["correct"] != "", r["decision"])
+                for r in run["sprt"] if r["model"] == model and int(r["trial"]) in pos]
     w, l = math.log(sp[1] / sp[0]), math.log((1 - sp[1]) / (1 - sp[0]))
     out, s = [], 0.0
     for i, ok, dec in sprt_steps(run, model, gate, sp):
-        if ok is None:
-            continue
-        step = w if ok else l
-        s += step
+        if ok is not None:
+            s += w if ok else l
         dec = dec.replace("shadow_", "")
-        out.append((i, s, step, dec))
+        out.append((i, s, ok is not None, dec))
         if dec in ("finetune", "good"):
             s = 0.0
     return out
-
-
-def score_segments(scores, tol=0.002):
-    """Split [(idx, score, step, decision)] where the score restarted from 0 -> [[(x, score)], ...]; each segment starts
-    with (first idx - 0.5, 0) so the walk is drawn from 0."""
-    segs = []
-    for i, v, step, _ in scores:
-        if not segs or abs(v - step) < tol:
-            segs.append([(i - 0.5, 0.0)])
-        segs[-1].append((i, v))
-    return segs
 
 
 def fig_sprt_accuracy(sessions, path, subject):
@@ -763,9 +751,10 @@ def fig_sprt_accuracy(sessions, path, subject):
                     if s["end"] == "good":
                         ax.plot(s["idx"][-1], acc_at.get(s["idx"][-1], np.nan), "o", color=col, ms=8, mec=INK, mew=1.2, zorder=6)
                 sc = sprt_scores(run, m, gates[m], sp)
-                for seg in score_segments(sc):
-                    axs.plot([p[0] for p in seg], [p[1] for p in seg], "-", color=col, lw=1.3, zorder=4)
-                    axs.plot([p[0] for p in seg[1:]], [p[1] for p in seg[1:]], "o", color=col, ms=2.8, zorder=4)
+                axs.plot([x[0] for x in sc], [x[1] for x in sc], "-", color=col, lw=1.3, zorder=4)
+                axs.plot([x[0] for x in sc if x[2]], [x[1] for x in sc if x[2]], "o", color=col, ms=2.8, zorder=5)
+                axs.plot([x[0] for x in sc if not x[2]], [x[1] for x in sc if not x[2]], "o", mfc=SURFACE, mec=col,
+                         ms=4, mew=1, zorder=5)
                 for i, v, _, dec in sc:
                     if dec == "finetune":
                         axs.plot(i, v, "x", color=INK, ms=8, mew=2, zorder=6)
@@ -801,6 +790,8 @@ def fig_sprt_accuracy(sessions, path, subject):
                 for m in other]
     handles += [Line2D([], [], ls="", marker="x", ms=8, mew=2.2, color=INK, label=f"{main_all[0]} finetune (SPRT)"),
                 Line2D([], [], ls="", marker="o", ms=7, color=MODEL_COLOR[main_all[0]], mec=INK, label="SPRT good"),
+                Line2D([], [], ls="", marker="o", ms=4, mfc=SURFACE, mec=MODEL_COLOR[main_all[0]],
+                       label="score: stale trial (not counted)"),
                 Line2D([], [], color=INK2, lw=0.9, ls="-.", label="block-rule threshold"),
                 Line2D([], [], color=INK2, lw=1.7, label="solid = live model"),
                 Line2D([], [], color=INK2, lw=1.7, ls="--", label="dashed = background model")]
