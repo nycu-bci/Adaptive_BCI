@@ -731,6 +731,7 @@ def fig_sprt_accuracy(sessions, path, subject):
         live = max(MODELS, key=lambda m: sum(t["live"] == m for t in run["trials"]))
         n_tr = len(run["trials"])
         for a in (ax, axs):
+            a.grid(axis="x", visible=False)  # only the block lines, not a second line at every x tick
             for b in range(BLOCK, n_tr, BLOCK):
                 a.axvline(b - 0.5, color=GRID, lw=0.6, zorder=0)
         ax.axhspan(-3, thr * 100, color=INK2, alpha=0.09, lw=0, zorder=0)
