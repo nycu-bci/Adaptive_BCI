@@ -735,7 +735,6 @@ def fig_sprt_accuracy(sessions, path, subject):
             ends = [(i, y) for i, y in zip(xs, ys) if (run["trials"][i]["trial"] + 1) % BLOCK == 0]
             ax.plot([e[0] for e in ends], [e[1] for e in ends], "s", color=col, ms=4.5, zorder=5)
             fp, unplaced = fire_points(run, m, gates[m], [])
-            ax.plot([p[0] for p in fp], [108] * len(fp), "v", color=col, ms=8, clip_on=False, zorder=6)
             if gates[m] == "block":
                 ax.axhline(thr * 100, color=col, lw=0.9, ls="-.", zorder=1)
             acc = accuracy(run["trials"], m)[0]
@@ -744,7 +743,7 @@ def fig_sprt_accuracy(sessions, path, subject):
             ax.axhline(be * 100, color=MUTED, lw=0.8, zorder=1)
         ax.text(1.008, 0.5, f"{sess['name']} {run['name']}\nlive {live}\n" + "\n".join(info), transform=ax.transAxes,
                 fontsize=8.5, color=INK2, va="center")
-        ax.set_ylim(-3, 112)
+        ax.set_ylim(-3, 105)
         ax.set_yticks([0, 25, 50, 75, 100])
         ax.set_ylabel("accuracy (%)")
     axes[-1, 0].set_xlim(-1, max(len(r["trials"]) for _, r in rows))
@@ -759,8 +758,7 @@ def fig_sprt_accuracy(sessions, path, subject):
                Line2D([], [], color=INK, ls="--", lw=1.0, label="SPRT good line")]
     for m in other:
         handles += [Line2D([], [], color=MODEL_COLOR[m], marker="s", ms=4, lw=1.6, label=f"{m}: run accuracy (■ = block end)"),
-                    Line2D([], [], color=MODEL_COLOR[m], ls="-.", lw=0.9, label="block-rule threshold"),
-                    Line2D([], [], ls="", marker="v", ms=8, color=MODEL_COLOR[m], label=f"{m} finetune (block rule)")]
+                    Line2D([], [], color=MODEL_COLOR[m], ls="-.", lw=0.9, label="block-rule threshold")]
     handles += [Line2D([], [], color=INK2, lw=1.6, label="solid = live model"),
                 Line2D([], [], color=INK2, lw=1.6, ls="--", label="dashed = background model")]
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 0.925 - 0.3 / h), ncol=5, frameon=False, fontsize=8.5)
