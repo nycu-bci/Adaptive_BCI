@@ -772,9 +772,9 @@ def fig_sprt_accuracy(sessions, path, subject):
                     elif dec == "good":
                         axs.plot(i, v, "o", color=col, ms=7, mec=INK, mew=1.2, zorder=6)
             else:
-                ends = [(i, y) for i, y in zip(xs, ys) if (run["trials"][i]["trial"] + 1) % BLOCK == 0]
-                ax.plot([e[0] for e in ends], [e[1] for e in ends], "s", color=col, ms=4.5, zorder=5)
                 fp, unplaced = fire_points(run, m, gates[m], [])
+                acc_le = lambda i: acc_at[max(k for k in acc_at if k <= i)] if any(k <= i for k in acc_at) else np.nan
+                ax.plot([p[0] for p in fp], [acc_le(p[0]) for p in fp], "s", color=col, ms=6, mec=INK, mew=0.8, zorder=6)
             acc = accuracy(run["trials"], m)[0]
             info.append(f"{m} acc {acc * 100:.0f}%, {len(fp) + unplaced} finetunes\n   ({gates[m]} gate)")
         axs.axhspan(-3.5, lower, color=INK2, alpha=0.12, lw=0, zorder=0)
@@ -797,7 +797,8 @@ def fig_sprt_accuracy(sessions, path, subject):
     other = [m for m in MODELS if m not in main_all]
     handles = [Line2D([], [], color=MODEL_COLOR[m], lw=1.7, label=f"{m}: run accuracy ({'SPRT' if m in main_all else 'block'} gate)")
                for m in MODELS]
-    handles += [Line2D([], [], ls="", marker="s", ms=5, color=MODEL_COLOR[m], label=f"{m}: block end") for m in other]
+    handles += [Line2D([], [], ls="", marker="s", ms=6, color=MODEL_COLOR[m], mec=INK, mew=0.8, label=f"{m} finetune (block rule)")
+                for m in other]
     handles += [Line2D([], [], ls="", marker="x", ms=8, mew=2.2, color=INK, label=f"{main_all[0]} finetune (SPRT)"),
                 Line2D([], [], ls="", marker="o", ms=7, color=MODEL_COLOR[main_all[0]], mec=INK, label="SPRT good"),
                 Line2D([], [], color=INK2, lw=0.9, ls="-.", label="block-rule threshold"),
