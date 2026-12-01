@@ -4,17 +4,16 @@ Dated change log for the A/B online system. Newest first. Links point to the cha
 
 ## 2026-12-01 (analysis: SPRT accuracy figure; explainer on SPRT-era sessions)
 
-- [online_performance.py](../python/analysis/online_performance.py) `p3_sprt_accuracy.png` (`fig_sprt_accuracy`, `sprt_steps`, `sprt_stretches`, `fire_points`, `sprt_bounds`):
-  - One panel per run.
-  - The line is the SPRT-gated model's accuracy since the last SPRT reset, connected over the run's trials. It comes from the online walk in `sprt_trials.csv`; stale trials are not counted, so they leave gaps.
-  - Each stretch has its own finetune and good lines, drawn as accuracies. They tighten towards the break-even accuracy, 76 % at 0.65 / 0.85.
-  - × marks the model's finetunes and ● marks "good".
-  - The block-gated model is drawn on the same axes:
-    - its run accuracy (`run_accuracy`, all scored trials since the run start, the accuracy the block rule checks), with ■ at the 4-trial block ends;
-    - the `finetune_acc_threshold` line;
-    - its real finetunes as triangles above the plot, at the block end where its rule decided.
-  - The live model's line is solid and the background model's is dashed.
-  - Finetunes are placed at their decision, not at the save, because a save can include trials that ended after the decision.
+- [online_performance.py](../python/analysis/online_performance.py) `p3_sprt_accuracy.png` (`fig_sprt_accuracy`, `run_accuracy`, `sprt_scores`, `score_segments`, `sprt_steps`, `sprt_stretches`, `fire_points`). Each run has two panels.
+  - **Top panel:**
+    - Both models' run accuracy, meaning all scored trials since the run start. The live model is solid and the background model dashed.
+    - A fixed grey area below `finetune_acc_threshold`, where the block rule can finetune.
+    - ■ at the block model's 4-trial block ends.
+    - × for the SPRT model's finetunes and ● for "good". They are placed at the decision, not at the save, because a save can include trials that ended after the decision.
+  - **Strip below:**
+    - The SPRT model's score, read from the online score column of `sprt_trials.csv`.
+    - Fixed regions for finetune (≤ −1.56) and good (≥ +2.77).
+    - Online, the score also goes back to 0 when a finetune is applied. That can be a trial or two after the decision when trials are scored in a batch. The logged score is therefore read rather than recomputed, and a new segment starts wherever a step started from 0.
 - [wald_sprt_explainer.py](../python/analysis/wald_sprt_explainer.py) now works on SPRT-era sessions:
   - Only `run<N>` folders are read.
   - The replay starts with the first trial's live model.

@@ -683,91 +683,134 @@ def sprt_bounds(n, p0, p1, alpha, beta):
     return (lo / n - l) / (w - l), (up / n - l) / (w - l), -l / (w - l)
 
 
+def sprt_scores(run, model, gate, sp):
+    """-> [(trial index, score right after the step, step, decision)] for the counted trials of one run.
+    SPRT model: the online score column of sprt_trials.csv. Online the score also goes back to 0 when a finetune is
+    applied, which can be a trial or two after the decision (trials ending meanwhile are scored first), so it is read,
+    not recomputed. Other models: the replay of sprt_steps (back to 0 at each decision)."""
+    import math
+    if gate == "sprt" and run["sprt"]:
+        pos = {t["trial"]: i for i, t in enumerate(run["trials"])}
+        return [(pos[int(r["trial"])], float(r["score"]), float(r["step"]), r["decision"]) for r in run["sprt"]
+                if r["model"] == model and r["decision"] != "stale" and r["correct"] != "" and int(r["trial"]) in pos]
+    w, l = math.log(sp[1] / sp[0]), math.log((1 - sp[1]) / (1 - sp[0]))
+    out, s = [], 0.0
+    for i, ok, dec in sprt_steps(run, model, gate, sp):
+        if ok is None:
+            continue
+        step = w if ok else l
+        s += step
+        dec = dec.replace("shadow_", "")
+        out.append((i, s, step, dec))
+        if dec in ("finetune", "good"):
+            s = 0.0
+    return out
+
+
+def score_segments(scores, tol=0.002):
+    """Split [(idx, score, step, decision)] where the score restarted from 0 -> [[(x, score)], ...]; each segment starts
+    with (first idx - 0.5, 0) so the walk is drawn from 0."""
+    segs = []
+    for i, v, step, _ in scores:
+        if not segs or abs(v - step) < tol:
+            segs.append([(i - 0.5, 0.0)])
+        segs[-1].append((i, v))
+    return segs
+
+
 def fig_sprt_accuracy(sessions, path, subject):
-    """One panel per run with finetuning. The SPRT-gated model's accuracy since the last SPRT reset, one connected line
-    over the run's trials, with the finetune / good lines of each stretch and its finetunes (x); the block-gated model's
-    real finetunes as triangles above, at the 4-trial block end where its rule decided."""
+    """Per run with finetuning: top, both models' run accuracy (all scored trials from the run start; solid = live,
+    dashed = background) with the fixed block-rule area below finetune_acc_threshold and the SPRT model's finetunes (x)
+    and good decisions (o) on its line; bottom strip, the SPRT model's score with its fixed finetune / good regions."""
+    import math
     from matplotlib.lines import Line2D
     rows = [(s, r) for s in sessions for r in s["runs"] if r["blocks"]]
-    h = 2.9 * len(rows) + 1.9
-    fig, axes = plt.subplots(len(rows), 1, figsize=(12, h), squeeze=False, sharex=True)
-    be = 0.0
-    for ax, (sess, run) in zip(axes[:, 0], rows):
+    h = 3.7 * len(rows) + 2.2
+    fig = plt.figure(figsize=(12, h))
+    outer = fig.add_gridspec(len(rows), 1, hspace=0.32)
+    p0, p1, a_, b_ = sessions[0]["sprt_params"]
+    lower, upper = math.log(b_ / (1 - a_)), math.log((1 - b_) / a_)
+    xmax = max(len(r["trials"]) for _, r in rows)
+    axes = []
+    for k, (sess, run) in enumerate(rows):
+        inner = outer[k].subgridspec(2, 1, height_ratios=[3, 1.25], hspace=0.08)
+        ax = fig.add_subplot(inner[0])
+        axs = fig.add_subplot(inner[1], sharex=ax)
+        axes.append((ax, axs))
         sp, gates = sess["sprt_params"], sess["gates"]
         thr = float(sess["config"].get("config", {}).get("online_adaptation", {}).get("finetune_acc_threshold", 0.75))
         main = [m for m in MODELS if gates[m] == "sprt"]
         live = max(MODELS, key=lambda m: sum(t["live"] == m for t in run["trials"]))
         n_tr = len(run["trials"])
-        for b in range(BLOCK, n_tr, BLOCK):
-            ax.axvline(b - 0.5, color=GRID, lw=0.6, zorder=0)
+        for a in (ax, axs):
+            for b in range(BLOCK, n_tr, BLOCK):
+                a.axvline(b - 0.5, color=GRID, lw=0.6, zorder=0)
+        ax.axhspan(-3, thr * 100, color=INK2, alpha=0.09, lw=0, zorder=0)
+        ax.axhline(thr * 100, color=INK2, lw=0.9, ls="-.", zorder=1)
         info = []
-        for m in main:
-            col = MODEL_COLOR[m]
-            st = sprt_stretches(sprt_steps(run, m, gates[m], sp))
-            xs, ys = [], []
-            for s in st:
-                if not s["n"]:
-                    continue
-                lo, hi, be = sprt_bounds(s["n"], *sp)
-                x = np.array(s["idx"])
-                lo, hi = np.clip(lo, 0, 1) * 100, np.clip(hi, 0, 1) * 100
-                ax.fill_between(x, -3, lo, color=INK2, alpha=0.09, lw=0, step="mid")
-                ax.fill_between(x, hi, 103, color=col, alpha=0.08, lw=0, step="mid")
-                ax.plot(x, lo, color=INK2, ls=":", lw=1.2, drawstyle="steps-mid")
-                ax.plot(x, hi, color=INK, ls="--", lw=1.0, drawstyle="steps-mid")
-                xs += list(x)
-                ys += [a * 100 for a in s["acc"]]
-                if s["end"] == "good":
-                    ax.plot(x[-1], ys[-1], "o", color=col, ms=8, mec=INK, mew=1.2, zorder=6)
-            ax.plot(xs, ys, "-" if m == live else "--", marker="o", color=col, lw=1.6, ms=3.5, zorder=4)
-            fp, unplaced = fire_points(run, m, gates[m], st)
-            for i, _, a in fp:
-                ax.plot(i, a * 100, "x", color=INK, ms=9, mew=2.2, zorder=7)
-            acc = accuracy(run["trials"], m)[0]
-            info.append(f"{m} acc {acc * 100:.0f}%, {len(fp) + unplaced} finetunes" + (f" ({unplaced} not placed)" if unplaced else ""))
         for m in MODELS:
-            if m in main:
-                continue
             col = MODEL_COLOR[m]
             ra = run_accuracy(run["trials"], m)
+            acc_at = {i: a * 100 for i, a in ra}
             xs, ys = [i for i, _ in ra], [a * 100 for _, a in ra]
-            ax.plot(xs, ys, "-" if m == live else "--", color=col, lw=1.6, zorder=4)
-            ends = [(i, y) for i, y in zip(xs, ys) if (run["trials"][i]["trial"] + 1) % BLOCK == 0]
-            ax.plot([e[0] for e in ends], [e[1] for e in ends], "s", color=col, ms=4.5, zorder=5)
-            fp, unplaced = fire_points(run, m, gates[m], [])
-            if gates[m] == "block":
-                ax.axhline(thr * 100, color=col, lw=0.9, ls="-.", zorder=1)
+            ax.plot(xs, ys, "-" if m == live else "--", color=col, lw=1.7, zorder=4)
+            if m in main:
+                st = sprt_stretches(sprt_steps(run, m, gates[m], sp))
+                fp, unplaced = fire_points(run, m, gates[m], st)
+                for i, _, _ in fp:
+                    ax.plot(i, acc_at.get(i, np.nan), "x", color=INK, ms=9, mew=2.2, zorder=7)
+                for s in st:
+                    if s["end"] == "good":
+                        ax.plot(s["idx"][-1], acc_at.get(s["idx"][-1], np.nan), "o", color=col, ms=8, mec=INK, mew=1.2, zorder=6)
+                sc = sprt_scores(run, m, gates[m], sp)
+                for seg in score_segments(sc):
+                    axs.plot([p[0] for p in seg], [p[1] for p in seg], "-", color=col, lw=1.3, zorder=4)
+                    axs.plot([p[0] for p in seg[1:]], [p[1] for p in seg[1:]], "o", color=col, ms=2.8, zorder=4)
+                for i, v, _, dec in sc:
+                    if dec == "finetune":
+                        axs.plot(i, v, "x", color=INK, ms=8, mew=2, zorder=6)
+                    elif dec == "good":
+                        axs.plot(i, v, "o", color=col, ms=7, mec=INK, mew=1.2, zorder=6)
+            else:
+                ends = [(i, y) for i, y in zip(xs, ys) if (run["trials"][i]["trial"] + 1) % BLOCK == 0]
+                ax.plot([e[0] for e in ends], [e[1] for e in ends], "s", color=col, ms=4.5, zorder=5)
+                fp, unplaced = fire_points(run, m, gates[m], [])
             acc = accuracy(run["trials"], m)[0]
-            info.append(f"{m} acc {acc * 100:.0f}%, {len(fp) + unplaced} finetunes\n   ({gates[m]} rule)")
-        if main:
-            ax.axhline(be * 100, color=MUTED, lw=0.8, zorder=1)
+            info.append(f"{m} acc {acc * 100:.0f}%, {len(fp) + unplaced} finetunes\n   ({gates[m]} gate)")
+        axs.axhspan(-3.5, lower, color=INK2, alpha=0.12, lw=0, zorder=0)
+        axs.axhspan(upper, 3.5, color=MODEL_COLOR[main[0]] if main else INK2, alpha=0.10, lw=0, zorder=0)
+        axs.axhline(0, color=MUTED, lw=0.7, zorder=1)
+        axs.set_ylim(-2.8, 3.3)
+        axs.set_yticks([lower, 0, upper], [f"{lower:.2f}", "0", f"+{upper:.2f}"], fontsize=8)
+        axs.set_ylabel("SPRT\nscore", fontsize=8.5)
+        ax.set_ylim(-3, 103)
+        ax.set_yticks([0, 25, 50, 75, 100])
+        ax.set_ylabel("run accuracy (%)")
+        ax.tick_params(labelbottom=False)
         ax.text(1.008, 0.5, f"{sess['name']} {run['name']}\nlive {live}\n" + "\n".join(info), transform=ax.transAxes,
                 fontsize=8.5, color=INK2, va="center")
-        ax.set_ylim(-3, 105)
-        ax.set_yticks([0, 25, 50, 75, 100])
-        ax.set_ylabel("accuracy (%)")
-    axes[-1, 0].set_xlim(-1, max(len(r["trials"]) for _, r in rows))
-    axes[-1, 0].set_xlabel("trial in run (grid lines = 4-trial blocks)")
+        axs.set_xlim(-1, xmax)
+        if k < len(rows) - 1:
+            axs.tick_params(labelbottom=False)
+    axes[-1][1].set_xlabel("trial in run (grid lines = 4-trial blocks)")
     main_all = [m for m in MODELS if any(s["gates"][m] == "sprt" for s in sessions)] or ["A"]
     other = [m for m in MODELS if m not in main_all]
-    handles = [Line2D([], [], color=MODEL_COLOR[main_all[0]], marker="o", ms=4, lw=1.6,
-                      label=f"{main_all[0]}: accuracy since the last SPRT reset"),
-               Line2D([], [], ls="", marker="x", ms=8, mew=2.2, color=INK, label=f"{main_all[0]} finetune (SPRT)"),
-               Line2D([], [], ls="", marker="o", ms=7, color=MODEL_COLOR[main_all[0]], mec=INK, label="SPRT good (reset)"),
-               Line2D([], [], color=INK2, ls=":", lw=1.2, label="SPRT finetune line"),
-               Line2D([], [], color=INK, ls="--", lw=1.0, label="SPRT good line")]
-    for m in other:
-        handles += [Line2D([], [], color=MODEL_COLOR[m], marker="s", ms=4, lw=1.6, label=f"{m}: run accuracy (■ = block end)"),
-                    Line2D([], [], color=MODEL_COLOR[m], ls="-.", lw=0.9, label="block-rule threshold")]
-    handles += [Line2D([], [], color=INK2, lw=1.6, label="solid = live model"),
-                Line2D([], [], color=INK2, lw=1.6, ls="--", label="dashed = background model")]
-    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 0.925 - 0.3 / h), ncol=5, frameon=False, fontsize=8.5)
-    p0, p1, a, b = sessions[0]["sprt_params"]
+    handles = [Line2D([], [], color=MODEL_COLOR[m], lw=1.7, label=f"{m}: run accuracy ({'SPRT' if m in main_all else 'block'} gate)")
+               for m in MODELS]
+    handles += [Line2D([], [], ls="", marker="s", ms=5, color=MODEL_COLOR[m], label=f"{m}: block end") for m in other]
+    handles += [Line2D([], [], ls="", marker="x", ms=8, mew=2.2, color=INK, label=f"{main_all[0]} finetune (SPRT)"),
+                Line2D([], [], ls="", marker="o", ms=7, color=MODEL_COLOR[main_all[0]], mec=INK, label="SPRT good"),
+                Line2D([], [], color=INK2, lw=0.9, ls="-.", label="block-rule threshold"),
+                Line2D([], [], color=INK2, lw=1.7, label="solid = live model"),
+                Line2D([], [], color=INK2, lw=1.7, ls="--", label="dashed = background model")]
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 0.925 - 0.45 / h), ncol=5, frameon=False, fontsize=8.5)
+    w, l = math.log(p1 / p0), math.log((1 - p1) / (1 - p0))
     header(fig, f"sub{subject}: finetune gates per run",
-           f"SPRT (p0 {p0:g}, p1 {p1:g}, α {a:g}, β {b:g}): accuracy restarts after each reset (finetune or good), the lines tighten "
-           f"towards the {be * 100:.0f}% break-even (grey).\nBlock rule: finetune at a 4-trial block end with ≥ 1 wrong in the "
-           "block while the run accuracy is below the threshold")
-    fig.subplots_adjust(top=0.925 - 1.2 / h, bottom=0.7 / h, left=0.07, right=0.83, hspace=0.25)  # header subtitle at 0.925
+           "Top: run accuracy = all scored trials from the run start. Grey = below the block-rule threshold: the block model "
+           "finetunes at a 4-trial block end with ≥ 1 wrong while its run accuracy is here.\n"
+           f"Strip: {main_all[0]}'s SPRT score (p0 {p0:g}, p1 {p1:g}, α {a_:g}, β {b_:g}): {w:+.3f} per right trial, {l:+.3f} per wrong; "
+           f"finetune at ≤ {lower:.2f} (grey), good at ≥ +{upper:.2f}, then back to 0.")
+    fig.subplots_adjust(top=0.925 - 1.35 / h, bottom=0.7 / h, left=0.08, right=0.83)  # header subtitle at 0.925
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
