@@ -707,6 +707,27 @@ def sprt_scores(run, model, gate, sp):
     return out
 
 
+def score_display(scores, p0, p1):
+    """Points to draw for the score strip: counted trials at their score; a run of not-counted (stale) trials keeps
+    moving from the last point by each trial's real result (unscored: flat), then the line drops to 0 just before the
+    next counted trial, where the online reset took effect. -> [(x, y)]"""
+    import math
+    w, l = math.log(p1 / p0), math.log((1 - p1) / (1 - p0))
+    pts, prev, gap = [], 0.0, False
+    for i, v, counted, _, ok in scores:
+        if counted:
+            if gap:
+                pts.append((i - 0.5, 0.0))
+            pts.append((i, v))
+            prev, gap = v, False
+        else:
+            if ok is not None:
+                prev += w if ok else l
+            pts.append((i, prev))
+            gap = True
+    return pts
+
+
 def fig_sprt_accuracy(sessions, path, subject):
     """Per run with finetuning: top, both models' run accuracy (all scored trials from the run start; solid = live,
     dashed = background) with the fixed block-rule area below finetune_acc_threshold and the SPRT model's finetunes (x)
@@ -752,8 +773,12 @@ def fig_sprt_accuracy(sessions, path, subject):
                 for s in st:
                     if s["end"] == "good":
                         ax.plot(s["idx"][-1], acc_at.get(s["idx"][-1], np.nan), "o", color=col, ms=8, mec=INK, mew=1.2, zorder=6)
-                sc = [x for x in sprt_scores(run, m, gates[m], sp) if x[2]]  # counted trials only (no stale / unscored)
-                axs.plot([x[0] for x in sc], [x[1] for x in sc], "-o", color=col, lw=1.3, ms=2.8, zorder=4)
+                sc = sprt_scores(run, m, gates[m], sp)
+                pts = score_display(sc, sp[0], sp[1])
+                axs.plot([p[0] for p in pts], [p[1] for p in pts], "-", color=col, lw=1.3, zorder=4)
+                trial_pts = [p for p in pts if float(p[0]).is_integer()]
+                axs.plot([p[0] for p in trial_pts], [p[1] for p in trial_pts], "o", color=col, ms=2.8, zorder=5)
+                smin = min([p[1] for p in pts] + [-2.5])
                 for i, v, _, dec, _ in sc:
                     if dec == "finetune":
                         axs.plot(i, v, "x", color=INK, ms=8, mew=2, zorder=6)
@@ -768,7 +793,7 @@ def fig_sprt_accuracy(sessions, path, subject):
         axs.axhspan(-3.5, lower, color=INK2, alpha=0.12, lw=0, zorder=0)
         axs.axhspan(upper, 3.5, color=MODEL_COLOR[main[0]] if main else INK2, alpha=0.10, lw=0, zorder=0)
         axs.axhline(0, color=MUTED, lw=0.7, zorder=1)
-        axs.set_ylim(-2.8, 3.3)
+        axs.set_ylim(min(-2.8, smin - 0.3) if main else -2.8, 3.3)
         axs.set_yticks([lower, 0, upper], [f"{lower:.2f}", "0", f"+{upper:.2f}"], fontsize=8)
         axs.set_ylabel("SPRT\nscore", fontsize=8.5)
         ax.set_ylim(-3, 103)
