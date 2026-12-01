@@ -22,7 +22,7 @@ give accuracy only):
 Scoring per trial is the online rule: the live model by Unity's result (WRONG_CUT = wrong, else CUT = right), the
 background model by its replayed vote in the END line (MODEL_PREDICTION A= / B= vs LABEL). Label 1 = left hand, 0 = right.
 Outputs in --out (default python/analysis/results/online_performance/sub{S}_ses{N-M}/): summary.txt, trials.csv,
-fires.csv, figures p1-p3 and erd_*.png.
+fires.csv, figures p1-p3 (p3 = the finetune-gate SPRT drawn as accuracy since each reset, with the real finetunes) and erd_*.png.
 """
 import argparse
 import csv
@@ -600,6 +600,140 @@ def fig_timeline(sessions, cf, path, subject):
     plt.close(fig)
 
 
+def sprt_steps(run, model, gate, sp):
+    """-> [(trial index in run, correct True/False/None, SPRT decision)] for one run.
+    SPRT-gated model: the online walk from sprt_trials.csv (stale trials, voted by the old weights, are not counted).
+    Other models: the SPRT replayed on the logged trial results, reset only by its own decisions (never acted on)."""
+    if gate == "sprt" and run["sprt"]:
+        pos = {t["trial"]: i for i, t in enumerate(run["trials"])}
+        return [(pos[int(r["trial"])], None if r["decision"] == "stale" or r["correct"] == "" else r["correct"] == "1",
+                 r["decision"]) for r in run["sprt"] if r["model"] == model and int(r["trial"]) in pos]
+    sys.path.insert(0, PY_DIR)
+    from main.Utils.sprt_gate import SprtGate
+    g = SprtGate(*sp)
+    return [(i, t[f"ok_{model}"], g.update(t[f"ok_{model}"]) or "") for i, t in enumerate(run["trials"])]
+
+
+def sprt_stretches(steps):
+    """Split a run's SPRT steps at each reset -> [{idx, n, acc, end}]: per counted trial its run index, the number of
+    counted trials since the reset and the accuracy over them; end = 'finetune' / 'good' / 'open' (run ended first)."""
+    out, cur, c, k = [], None, 0, 0
+    for i, ok, dec in steps:
+        if cur is None:
+            cur, c, k = {"idx": [], "n": [], "acc": [], "end": "open"}, 0, 0
+        if ok is not None:
+            k, c = k + 1, c + int(ok)
+            cur["idx"].append(i)
+            cur["n"].append(k)
+            cur["acc"].append(c / k)
+        if dec in ("finetune", "good", "shadow_finetune", "shadow_good"):
+            cur["end"] = dec.replace("shadow_", "")
+            out.append(cur)
+            cur = None
+    if cur is not None and cur["n"]:
+        out.append(cur)
+    return out
+
+
+def fire_points(run, model, gate, stretches):
+    """Real finetunes of `model` placed on its stretches -> ([(n, acc)], n not placed). A save can include trials that
+    ended after the decision, so each finetune goes to its decision: SPRT model, the latest unused finetune end at or
+    before the save; block model, the last counted trial up to the 4-trial block end at or before the save."""
+    pts, unplaced, used = [], 0, set()
+    for f in fires(run, model):
+        if gate == "sprt":
+            cand = [k for k, s in enumerate(stretches) if s["end"] == "finetune" and s["idx"] and s["idx"][-1] <= f["after"]
+                    and k not in used]
+            if cand:
+                used.add(cand[-1])
+                pts.append((stretches[cand[-1]]["n"][-1], stretches[cand[-1]]["acc"][-1]))
+                continue
+        else:
+            ends = [i for i, t in enumerate(run["trials"][:f["after"] + 1]) if (t["trial"] + 1) % BLOCK == 0]
+            before = [(i, n, a) for s in stretches for i, n, a in zip(s["idx"], s["n"], s["acc"]) if ends and i <= ends[-1]]
+            if before:
+                pts.append(max(before)[1:])
+                continue
+        unplaced += 1
+    return pts, unplaced
+
+
+def sprt_bounds(n, p0, p1, alpha, beta):
+    """Accuracy over n counted trials at which the SPRT score (from 0) reaches its lines -> (finetune line, good line,
+    break-even accuracy). Finetune when accuracy <= the first, good when >= the second; both tend to the break-even."""
+    import math
+    w, l = math.log(p1 / p0), math.log((1 - p1) / (1 - p0))
+    up, lo = math.log((1 - beta) / alpha), math.log(beta / (1 - alpha))
+    n = np.asarray(n, dtype=float)
+    return (lo / n - l) / (w - l), (up / n - l) / (w - l), -l / (w - l)
+
+
+def fig_sprt_accuracy(sessions, path, subject):
+    """Rows = sessions, columns = models. Each line = one stretch of the finetune-gate SPRT between resets, drawn as the
+    accuracy over the trials since the reset; lines = where the SPRT decides; triangles = the finetunes that happened."""
+    from matplotlib.lines import Line2D
+    fig, axes = plt.subplots(len(sessions), 2, figsize=(12, 4.3 * len(sessions) + 1.9), squeeze=False, sharey=True)
+    for r, sess in enumerate(sessions):
+        sp = sess["sprt_params"]
+        for c, m in enumerate(MODELS):
+            ax, gate, col = axes[r, c], sess["gates"][m], MODEL_COLOR[m]
+            stretches, real, unplaced = [], [], 0
+            for run in sess["runs"]:
+                if not run["blocks"]:
+                    continue  # no finetuning in this run (e.g. a frozen test)
+                st = sprt_stretches(sprt_steps(run, m, gate, sp))
+                stretches += st
+                p, u = fire_points(run, m, gate, st)
+                real += p
+                unplaced += u
+            nmax = max([s["n"][-1] for s in stretches if s["n"]] + [12]) + 1
+            n = np.arange(1, nmax + 1)
+            lo, hi, be = sprt_bounds(n, *sp)
+            lo, hi = np.clip(lo, 0, 1) * 100, np.clip(hi, 0, 1) * 100
+            ax.fill_between(n, 0, lo, color=INK2, alpha=0.08, lw=0)
+            ax.fill_between(n, hi, 100, color=col, alpha=0.08, lw=0)
+            ax.plot(n, lo, color=INK2, ls=":", lw=1.3)
+            ax.plot(n, hi, color=INK, ls="--", lw=1.2)
+            ax.axhline(be * 100, color=MUTED, lw=0.8)
+            ax.text(nmax, be * 100 + 1, f"break-even {be * 100:.0f}%", fontsize=8, color=MUTED, ha="right", va="bottom")
+            ax.text(nmax, 3, "FINETUNE region", fontsize=8.5, color=INK2, ha="right", va="bottom")
+            ax.text(nmax, 97, "GOOD region", fontsize=8.5, color=INK, ha="right", va="top")
+            for s in stretches:
+                if not s["n"]:
+                    continue
+                acc = np.array(s["acc"]) * 100
+                ax.plot(s["n"], acc, "-", color=col, lw=1.0, alpha=0.55, zorder=3)
+                mk = {"finetune": "x", "good": "o", "open": "s"}[s["end"]]
+                ax.plot(s["n"][-1], acc[-1], mk, color=col, ms=7 if mk == "x" else 5, mew=2 if mk == "x" else 1,
+                        mec=SURFACE if mk == "o" else col, zorder=5)
+            for n_, a_ in real:
+                ax.plot(n_, a_ * 100, "v", ms=10, mfc="none", mec=INK, mew=1.3, zorder=6)
+            kinds = [s["end"] for s in stretches]
+            how = "online SPRT" if gate == "sprt" else "SPRT replayed, not acted on"
+            ax.set_title(f"{sess['name']}  model {m} ({gate} gate, {how})\nSPRT: {kinds.count('finetune')} finetune, "
+                         f"{kinds.count('good')} good, {kinds.count('open')} open at run end;  real finetunes: {len(real) + unplaced}"
+                         + (f" ({unplaced} not placed)" if unplaced else ""),
+                         fontsize=9.5, loc="left")
+            ax.set_xlim(0.5, nmax + 0.5)
+            ax.set_ylim(-3, 103)
+            if r == len(sessions) - 1:
+                ax.set_xlabel("scored trials since the last SPRT reset (finetune, good, or run start)")
+        axes[r, 0].set_ylabel("accuracy since the reset (%)")
+    handles = [Line2D([], [], ls="", marker="x", ms=7, mew=2, color=INK2, label="SPRT reached the finetune line"),
+               Line2D([], [], ls="", marker="o", ms=6, color=INK2, label="reached the good line"),
+               Line2D([], [], ls="", marker="s", ms=5, color=INK2, label="open when the run ended"),
+               Line2D([], [], ls="", marker="v", ms=9, mfc="none", mec=INK, label="real finetune (after that trial)")]
+    h = 4.3 * len(sessions) + 1.9
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 1 - 1.05 / h), ncol=4, frameon=False, fontsize=8.5)
+    p0, p1, a, b = sessions[0]["sprt_params"]
+    header(fig, f"sub{subject}: finetune-gate SPRT as accuracy",
+           f"each line = one stretch between SPRT resets; p0 {p0:g}, p1 {p1:g}, α {a:g}, β {b:g}. Below the dotted line → finetune, "
+           "above the dashed line → good; both approach the break-even accuracy")
+    fig.subplots_adjust(top=1 - 2.05 / h, bottom=0.9 / h, left=0.07, right=0.98, hspace=0.42, wspace=0.06)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
 def fig_erd(erd, times, ch, counts, title, path_ct, path_topo, vmax=60.0, method="median"):
     task_win = ERD_METHODS[method]["task"]
     import mne
@@ -847,6 +981,7 @@ def main():
         args_ = c.get("args", {})
         ad = c.get("config", {}).get("online_adaptation", {})
         sp = [float(ad.get(k, d)) for k, d in (("sprt_p0", 0.65), ("sprt_p1", 0.85), ("sprt_alpha", 0.05), ("sprt_beta", 0.2))]
+        sess["sprt_params"] = sp
         L.append(f"== {sess['name']}: gates A={sess['gates']['A']} B={sess['gates']['B']}; --live_model {args_.get('live_model', '?')}, "
                  f"--start_from {args_.get('start_from', '?')}; start {', '.join(f'{k}={os.path.basename(v)}' for k, v in c.get('checkpoints', {}).items())}; "
                  f"git {str(c.get('git', {}).get('commit'))[:7]} dirty={c.get('git', {}).get('dirty')}")
@@ -936,6 +1071,7 @@ def main():
         w.writerows(fire_rows)
     fig_runs(sessions, os.path.join(out, "p1_accuracy_per_run.png"), subject)
     fig_timeline(sessions, cf, os.path.join(out, "p2_firing_timeline.png"), subject)
+    fig_sprt_accuracy(sessions, os.path.join(out, "p3_sprt_accuracy.png"), subject)
 
     if not args.no_erd:
         task_win = ERD_METHODS[args.erd_baseline]["task"]

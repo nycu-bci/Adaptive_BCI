@@ -274,6 +274,55 @@ def test_session_gates_fallbacks():
     assert op.session_gates({}, [{"blocks": []}]) == {"A": "none", "B": "none"}
 
 
+def test_sprt_bounds_match_the_gate_decisions():
+    from main.Utils.sprt_gate import SprtGate
+    sp = (0.65, 0.85, 0.05, 0.2)
+    lo, hi, be = op.sprt_bounds([2, 10, 11], *sp)
+    assert lo[0] > 0 and lo[0] < 0.5 and hi[1] > 1 and hi[2] <= 1 and abs(be - 0.7596) < 1e-3  # 2 wrong / 11 right
+    rng = np.random.default_rng(0)
+    for _ in range(300):                                   # first decision of the gate == first accuracy outside the lines
+        g, c = SprtGate(*sp), 0
+        for k in range(1, 60):
+            ok = bool(rng.random() < 0.76)
+            c += ok
+            d = g.update(ok)
+            lo, hi, _ = op.sprt_bounds(k, *sp)
+            assert d == ("finetune" if c / k <= lo + 1e-12 else "good" if c / k >= hi - 1e-12 else None), (k, c, d)
+            if d:
+                break
+
+
+def test_sprt_stretches_split_at_decisions_and_skip_unscored():
+    steps = [(0, True, ""), (1, None, "stale"), (2, False, ""), (3, False, "finetune"),
+             (4, True, ""), (5, True, "shadow_good"), (6, False, "")]
+    st = op.sprt_stretches(steps)
+    assert [s["end"] for s in st] == ["finetune", "good", "open"]
+    assert st[0]["idx"] == [0, 2, 3] and st[0]["n"] == [1, 2, 3] and abs(st[0]["acc"][-1] - 1 / 3) < 1e-9
+    assert st[1]["n"] == [1, 2] and st[1]["acc"] == [1.0, 1.0] and st[2]["acc"] == [0.0]
+
+
+def test_fire_points_go_to_the_decision_not_to_later_saved_trials():
+    trials = [{"trial": i} for i in range(8)]
+    st = [{"idx": [0, 1, 2], "n": [1, 2, 3], "acc": [1.0, 0.5, 1 / 3], "end": "finetune"},
+          {"idx": [3, 4, 5, 6, 7], "n": [1, 2, 3, 4, 5], "acc": [1.0, 1.0, 1.0, 0.75, 0.8], "end": "open"}]
+    run = {"trials": trials, "blocks": [{"n_trials": "4", "ft_A": "1"}, {"n_trials": "4", "ft_A": "1"}]}
+    # SPRT model: decision at trial 2, save covered trial 3 too -> placed on the finetune end (3, 1/3); 2nd has no decision
+    assert op.fire_points(run, "A", "sprt", st) == ([(3, 1 / 3)], 1)
+    # block model: fires after trials 3 and 7 (block ends) -> last counted trial up to the block end
+    assert op.fire_points(run, "A", "block", st) == ([(1, 1.0), (5, 0.8)], 0)
+
+
+@with_session
+def test_sprt_steps_online_csv_for_sprt_model_replay_for_block_model(sess):
+    run = sess["runs"][0]
+    run["sprt"] = [{"trial": str(t["trial"]), "model": "A", "correct": "0" if k == 1 else "1",
+                    "decision": "stale" if k == 0 else "", "score": "0"} for k, t in enumerate(run["trials"])]
+    st = op.sprt_steps(run, "A", "sprt", (0.65, 0.85, 0.05, 0.2))
+    assert st[0] == (0, None, "stale") and st[1] == (1, False, "") and len(st) == len(run["trials"])
+    rp = op.sprt_steps(run, "B", "block", (0.65, 0.85, 0.05, 0.2))
+    assert [x[1] for x in rp] == [t["ok_B"] for t in run["trials"]]
+
+
 if __name__ == "__main__":
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

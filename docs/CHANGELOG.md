@@ -2,6 +2,19 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-12-01 (analysis: SPRT accuracy figure; explainer on SPRT-era sessions)
+
+- [online_performance.py](../python/analysis/online_performance.py) `p3_sprt_accuracy.png` (`fig_sprt_accuracy`, `sprt_steps`, `sprt_stretches`, `fire_points`, `sprt_bounds`):
+  - Each panel shows one session × one model. Each line is one stretch of the finetune-gate SPRT between resets, plotted as accuracy over the scored trials since the reset.
+  - The finetune and good lines are the accuracies at which the SPRT decides. Both approach the break-even accuracy, 76 % at 0.65 / 0.85.
+  - Triangles mark the real finetunes.
+  - The SPRT model uses the online walk from `sprt_trials.csv`, without its stale trials. The block model uses the SPRT replayed on its trials and never acted on.
+  - A real finetune is placed at its decision: for the SPRT model, its finetune end; for the block model, its 4-trial block end. The placement does not use the save, because a save can include trials that ended after the decision.
+- [wald_sprt_explainer.py](../python/analysis/wald_sprt_explainer.py) now works on SPRT-era sessions:
+  - Only `run<N>` folders are read.
+  - The replay starts with the first trial's live model.
+  - Trials are regrouped into fixed 4-trial blocks when `ab_blocks.csv` has a `trigger` column.
+
 ## 2026-12-01 (online: model B shuffle seed 43 -> 42)
 
 - [EEG_Train.py](../python/main/EEG/EEG_Train.py) `_ModelSlot("B", "cB_", 42)`: A and B now use the same finetune DataLoader shuffle seed, so the only designed difference between them is the finetune gate. The training is still not identical, because dropout draws from the shared global RNG while A and B train in parallel threads.
