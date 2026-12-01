@@ -54,13 +54,15 @@ def header(fig, title, sub):
 def load_session(session_dir):
     """-> list of runs; each run = {'name', 'trials': [(a_ok, b_ok)], 'blocks': [n_trials, ...]}"""
     runs = []
-    run_dirs = sorted(glob.glob(os.path.join(session_dir, "run*")), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p))))
+    run_dirs = [p for p in glob.glob(os.path.join(session_dir, "run*"))
+                if os.path.isdir(p) and re.fullmatch(r"run\d+", os.path.basename(p))]
+    run_dirs.sort(key=lambda p: int(os.path.basename(p)[3:]))
     for d in run_dirs:
         logs = glob.glob(os.path.join(d, "log_*.txt"))
         blocks_path = os.path.join(d, "ab_blocks.csv")
         if not logs or not os.path.exists(blocks_path):
             continue
-        trials = []
+        trials, idx = [], []
         for log in sorted(logs):
             with open(log, encoding="utf-8", errors="replace") as f:
                 for line in f:
@@ -69,11 +71,21 @@ def load_session(session_dir):
                         continue
                     y = m.group(2)
                     trials.append((m.group(3) == y, m.group(4) == y))
+                    idx.append(int(m.group(1)))
+                    if not runs and len(trials) == 1:
+                        first_live = m.group(5)
         with open(blocks_path, encoding="utf-8") as f:
-            blocks = [int(r["n_trials"]) for r in csv.DictReader(f)]
+            rows = list(csv.DictReader(f))
+        blocks = [int(r["n_trials"]) for r in rows]
+        if rows and "trigger" in rows[0]:
+            # SPRT-era logs also write a row at each mid-block finetune; the switching rule still decides on
+            # fixed blocks of 4 (block end = (trial index + 1) % 4 == 0), so regroup by trial index
+            blocks = [sum(1 for i in idx if i // 4 == b) for b in sorted({i // 4 for i in idx})]
         if sum(blocks) != len(trials):
             raise ValueError(f"{d}: blocks sum to {sum(blocks)} but the log has {len(trials)} trials")
         runs.append({"name": os.path.basename(d), "trials": trials, "blocks": blocks})
+    if runs:
+        runs[0]["first_live"] = first_live
     return runs
 
 
@@ -404,8 +416,9 @@ def main():
     sprt = SPRT(args.p1, args.alpha, args.beta)
     counts = fig_evidence(runs, args.out)
     fig_scoring(sprt, args.out)
-    trace, events, episodes, run_starts = replay(runs, sprt)
-    streak_events = replay_streak(runs, 2)
+    start_live = runs[0].get("first_live", "A")  # live model of the session's first trial, from its log
+    trace, events, episodes, run_starts = replay(runs, sprt, start_live)
+    streak_events = replay_streak(runs, 2, start_live)
     fig_walk(runs, sprt, trace, events, run_starts, streak_events, args.out)
     fig_plane(sprt, episodes, args.out)
 
@@ -418,7 +431,7 @@ def main():
     p_grid, one_run, long = fig_simulation(d, rules, [(f"run 1: {b_run1:.2f}", b_run1), (f"runs 2–7: {b_rest:.2f}", b_rest)],
                                            args.out)
 
-    lines = [f"session: {args.session}", f"rule: {sprt.label()}  win {sprt.win:+.3f}  loss {sprt.loss:+.3f}  "
+    lines = [f"session: {args.session}  (replay starts with live {start_live})", f"rule: {sprt.label()}  win {sprt.win:+.3f}  loss {sprt.loss:+.3f}  "
              f"upper {sprt.upper:.3f}  lower {sprt.lower:.3f}", ""]
     lines.append("run, n, both_right, both_wrong, A_only, B_only")
     for r, c in zip(runs, counts):
