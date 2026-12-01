@@ -9,7 +9,11 @@ Dated change log for the A/B online system. Newest first. Links point to the cha
   - The line is the SPRT-gated model's accuracy since the last SPRT reset, connected over the run's trials. It comes from the online walk in `sprt_trials.csv`; stale trials are not counted, so they leave gaps.
   - Each stretch has its own finetune and good lines, drawn as accuracies. They tighten towards the break-even accuracy, 76 % at 0.65 / 0.85.
   - × marks the model's finetunes and ● marks "good".
-  - Triangles above the plot mark the block-gated model's real finetunes, at the 4-trial block end where its rule decided.
+  - The block-gated model is drawn on the same axes:
+    - its run accuracy (`run_accuracy`, all scored trials since the run start, the accuracy the block rule checks), with ■ at the 4-trial block ends;
+    - the `finetune_acc_threshold` line;
+    - its real finetunes as triangles above the plot, at the block end where its rule decided.
+  - The live model's line is solid and the background model's is dashed.
   - Finetunes are placed at their decision, not at the save, because a save can include trials that ended after the decision.
 - [wald_sprt_explainer.py](../python/analysis/wald_sprt_explainer.py) now works on SPRT-era sessions:
   - Only `run<N>` folders are read.

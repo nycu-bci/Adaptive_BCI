@@ -292,6 +292,11 @@ def test_sprt_bounds_match_the_gate_decisions():
                 break
 
 
+def test_run_accuracy_is_cumulative_over_scored_trials():
+    trials = [{"ok_B": o} for o in (True, None, False, True, True)]
+    assert op.run_accuracy(trials, "B") == [(0, 1.0), (2, 0.5), (3, 2 / 3), (4, 0.75)]
+
+
 def test_sprt_stretches_split_at_decisions_and_skip_unscored():
     steps = [(0, True, ""), (1, None, "stale"), (2, False, ""), (3, False, "finetune"),
              (4, True, ""), (5, True, "shadow_good"), (6, False, "")]

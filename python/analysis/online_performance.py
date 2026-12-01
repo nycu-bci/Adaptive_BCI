@@ -660,6 +660,19 @@ def fire_points(run, model, gate, stretches):
     return pts, unplaced
 
 
+def run_accuracy(trials, model):
+    """-> [(trial index in run, accuracy of the model's scored trials from the run start up to this one)], the accuracy the
+    block rule compares with its threshold. Unscored trials get no point."""
+    out, c, k = [], 0, 0
+    for i, t in enumerate(trials):
+        o = t[f"ok_{model}"]
+        if o is None:
+            continue
+        k, c = k + 1, c + int(o)
+        out.append((i, c / k))
+    return out
+
+
 def sprt_bounds(n, p0, p1, alpha, beta):
     """Accuracy over n counted trials at which the SPRT score (from 0) reaches its lines -> (finetune line, good line,
     break-even accuracy). Finetune when accuracy <= the first, good when >= the second; both tend to the break-even."""
@@ -681,7 +694,9 @@ def fig_sprt_accuracy(sessions, path, subject):
     be = 0.0
     for ax, (sess, run) in zip(axes[:, 0], rows):
         sp, gates = sess["sprt_params"], sess["gates"]
+        thr = float(sess["config"].get("config", {}).get("online_adaptation", {}).get("finetune_acc_threshold", 0.75))
         main = [m for m in MODELS if gates[m] == "sprt"]
+        live = max(MODELS, key=lambda m: sum(t["live"] == m for t in run["trials"]))
         n_tr = len(run["trials"])
         for b in range(BLOCK, n_tr, BLOCK):
             ax.axvline(b - 0.5, color=GRID, lw=0.6, zorder=0)
@@ -704,7 +719,7 @@ def fig_sprt_accuracy(sessions, path, subject):
                 ys += [a * 100 for a in s["acc"]]
                 if s["end"] == "good":
                     ax.plot(x[-1], ys[-1], "o", color=col, ms=8, mec=INK, mew=1.2, zorder=6)
-            ax.plot(xs, ys, "-o", color=col, lw=1.6, ms=3.5, zorder=4)
+            ax.plot(xs, ys, "-" if m == live else "--", marker="o", color=col, lw=1.6, ms=3.5, zorder=4)
             fp, unplaced = fire_points(run, m, gates[m], st)
             for i, _, a in fp:
                 ax.plot(i, a * 100, "x", color=INK, ms=9, mew=2.2, zorder=7)
@@ -713,13 +728,20 @@ def fig_sprt_accuracy(sessions, path, subject):
         for m in MODELS:
             if m in main:
                 continue
+            col = MODEL_COLOR[m]
+            ra = run_accuracy(run["trials"], m)
+            xs, ys = [i for i, _ in ra], [a * 100 for _, a in ra]
+            ax.plot(xs, ys, "-" if m == live else "--", color=col, lw=1.6, zorder=4)
+            ends = [(i, y) for i, y in zip(xs, ys) if (run["trials"][i]["trial"] + 1) % BLOCK == 0]
+            ax.plot([e[0] for e in ends], [e[1] for e in ends], "s", color=col, ms=4.5, zorder=5)
             fp, unplaced = fire_points(run, m, gates[m], [])
-            ax.plot([p[0] for p in fp], [108] * len(fp), "v", color=MODEL_COLOR[m], ms=8, clip_on=False, zorder=6)
+            ax.plot([p[0] for p in fp], [108] * len(fp), "v", color=col, ms=8, clip_on=False, zorder=6)
+            if gates[m] == "block":
+                ax.axhline(thr * 100, color=col, lw=0.9, ls="-.", zorder=1)
             acc = accuracy(run["trials"], m)[0]
             info.append(f"{m} acc {acc * 100:.0f}%, {len(fp) + unplaced} finetunes\n   ({gates[m]} rule)")
         if main:
             ax.axhline(be * 100, color=MUTED, lw=0.8, zorder=1)
-        live = max(MODELS, key=lambda m: sum(t["live"] == m for t in run["trials"]))
         ax.text(1.008, 0.5, f"{sess['name']} {run['name']}\nlive {live}\n" + "\n".join(info), transform=ax.transAxes,
                 fontsize=8.5, color=INK2, va="center")
         ax.set_ylim(-3, 112)
@@ -733,15 +755,21 @@ def fig_sprt_accuracy(sessions, path, subject):
                       label=f"{main_all[0]}: accuracy since the last SPRT reset"),
                Line2D([], [], ls="", marker="x", ms=8, mew=2.2, color=INK, label=f"{main_all[0]} finetune (SPRT)"),
                Line2D([], [], ls="", marker="o", ms=7, color=MODEL_COLOR[main_all[0]], mec=INK, label="SPRT good (reset)"),
-               Line2D([], [], color=INK2, ls=":", lw=1.2, label="finetune line"),
-               Line2D([], [], color=INK, ls="--", lw=1.0, label="good line")]
-    handles += [Line2D([], [], ls="", marker="v", ms=8, color=MODEL_COLOR[m], label=f"{m} finetune (block rule)") for m in other]
-    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 0.925 - 0.3 / h), ncol=6, frameon=False, fontsize=8.5)
+               Line2D([], [], color=INK2, ls=":", lw=1.2, label="SPRT finetune line"),
+               Line2D([], [], color=INK, ls="--", lw=1.0, label="SPRT good line")]
+    for m in other:
+        handles += [Line2D([], [], color=MODEL_COLOR[m], marker="s", ms=4, lw=1.6, label=f"{m}: run accuracy (■ = block end)"),
+                    Line2D([], [], color=MODEL_COLOR[m], ls="-.", lw=0.9, label="block-rule threshold"),
+                    Line2D([], [], ls="", marker="v", ms=8, color=MODEL_COLOR[m], label=f"{m} finetune (block rule)")]
+    handles += [Line2D([], [], color=INK2, lw=1.6, label="solid = live model"),
+                Line2D([], [], color=INK2, lw=1.6, ls="--", label="dashed = background model")]
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 0.925 - 0.3 / h), ncol=5, frameon=False, fontsize=8.5)
     p0, p1, a, b = sessions[0]["sprt_params"]
-    header(fig, f"sub{subject}: finetune-gate SPRT per run",
-           f"p0 {p0:g}, p1 {p1:g}, α {a:g}, β {b:g}: accuracy restarts after each SPRT reset (finetune or good); the lines tighten "
-           f"towards the {be * 100:.0f}% break-even (grey) as trials since the reset add up")
-    fig.subplots_adjust(top=0.925 - 0.75 / h, bottom=0.7 / h, left=0.07, right=0.83, hspace=0.25)  # header subtitle at 0.925
+    header(fig, f"sub{subject}: finetune gates per run",
+           f"SPRT (p0 {p0:g}, p1 {p1:g}, α {a:g}, β {b:g}): accuracy restarts after each reset (finetune or good), the lines tighten "
+           f"towards the {be * 100:.0f}% break-even (grey).\nBlock rule: finetune at a 4-trial block end with ≥ 1 wrong in the "
+           "block while the run accuracy is below the threshold")
+    fig.subplots_adjust(top=0.925 - 1.2 / h, bottom=0.7 / h, left=0.07, right=0.83, hspace=0.25)  # header subtitle at 0.925
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
