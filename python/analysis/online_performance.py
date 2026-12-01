@@ -684,7 +684,7 @@ def sprt_bounds(n, p0, p1, alpha, beta):
 
 
 def sprt_scores(run, model, gate, sp):
-    """-> [(trial index, score after the trial, counted, decision)] for every trial of one run.
+    """-> [(trial index, score after the trial, counted, decision, correct)] for every trial of one run.
     SPRT model: the online rows of sprt_trials.csv, read rather than recomputed (online the score also goes back to 0
     when a finetune is applied, which can be a trial or two after the decision). Stale trials (voted by the old weights
     while the new ones loaded) and unscored trials are logged with step 0 and the current score; counted = False.
@@ -692,7 +692,8 @@ def sprt_scores(run, model, gate, sp):
     import math
     if gate == "sprt" and run["sprt"]:
         pos = {t["trial"]: i for i, t in enumerate(run["trials"])}
-        return [(pos[int(r["trial"])], float(r["score"]), r["decision"] != "stale" and r["correct"] != "", r["decision"])
+        return [(pos[int(r["trial"])], float(r["score"]), r["decision"] != "stale" and r["correct"] != "", r["decision"],
+                 None if r["correct"] == "" else r["correct"] == "1")
                 for r in run["sprt"] if r["model"] == model and int(r["trial"]) in pos]
     w, l = math.log(sp[1] / sp[0]), math.log((1 - sp[1]) / (1 - sp[0]))
     out, s = [], 0.0
@@ -700,10 +701,31 @@ def sprt_scores(run, model, gate, sp):
         if ok is not None:
             s += w if ok else l
         dec = dec.replace("shadow_", "")
-        out.append((i, s, ok is not None, dec))
+        out.append((i, s, ok is not None, dec, ok))
         if dec in ("finetune", "good"):
             s = 0.0
     return out
+
+
+def score_display(scores, p0, p1):
+    """Points to draw for the score strip: counted trials at their score; a run of not-counted (stale) trials keeps
+    moving from the last point by each trial's real result (unscored: flat), then the line drops to 0 just before the
+    next counted trial, where the online reset took effect. -> [(x, y)]"""
+    import math
+    w, l = math.log(p1 / p0), math.log((1 - p1) / (1 - p0))
+    pts, prev, gap = [], 0.0, False
+    for i, v, counted, _, ok in scores:
+        if counted:
+            if gap:
+                pts.append((i - 0.5, 0.0))
+            pts.append((i, v))
+            prev, gap = v, False
+        else:
+            if ok is not None:
+                prev += w if ok else l
+            pts.append((i, prev))
+            gap = True
+    return pts
 
 
 def fig_sprt_accuracy(sessions, path, subject):
@@ -752,11 +774,12 @@ def fig_sprt_accuracy(sessions, path, subject):
                     if s["end"] == "good":
                         ax.plot(s["idx"][-1], acc_at.get(s["idx"][-1], np.nan), "o", color=col, ms=8, mec=INK, mew=1.2, zorder=6)
                 sc = sprt_scores(run, m, gates[m], sp)
-                axs.plot([x[0] for x in sc], [x[1] for x in sc], "-", color=col, lw=1.3, zorder=4)
-                axs.plot([x[0] for x in sc if x[2]], [x[1] for x in sc if x[2]], "o", color=col, ms=2.8, zorder=5)
-                axs.plot([x[0] for x in sc if not x[2]], [x[1] for x in sc if not x[2]], "o", mfc=SURFACE, mec=col,
-                         ms=4, mew=1, zorder=5)
-                for i, v, _, dec in sc:
+                pts = score_display(sc, sp[0], sp[1])
+                axs.plot([p[0] for p in pts], [p[1] for p in pts], "-", color=col, lw=1.3, zorder=4)
+                trial_pts = [p for p in pts if float(p[0]).is_integer()]
+                axs.plot([p[0] for p in trial_pts], [p[1] for p in trial_pts], "o", color=col, ms=2.8, zorder=5)
+                smin = min([p[1] for p in pts] + [-2.5])
+                for i, v, _, dec, _ in sc:
                     if dec == "finetune":
                         axs.plot(i, v, "x", color=INK, ms=8, mew=2, zorder=6)
                     elif dec == "good":
@@ -770,7 +793,7 @@ def fig_sprt_accuracy(sessions, path, subject):
         axs.axhspan(-3.5, lower, color=INK2, alpha=0.12, lw=0, zorder=0)
         axs.axhspan(upper, 3.5, color=MODEL_COLOR[main[0]] if main else INK2, alpha=0.10, lw=0, zorder=0)
         axs.axhline(0, color=MUTED, lw=0.7, zorder=1)
-        axs.set_ylim(-2.8, 3.3)
+        axs.set_ylim(min(-2.8, smin - 0.3) if main else -2.8, 3.3)
         axs.set_yticks([lower, 0, upper], [f"{lower:.2f}", "0", f"+{upper:.2f}"], fontsize=8)
         axs.set_ylabel("SPRT\nscore", fontsize=8.5)
         ax.set_ylim(-3, 103)
@@ -791,19 +814,19 @@ def fig_sprt_accuracy(sessions, path, subject):
                 for m in other]
     handles += [Line2D([], [], ls="", marker="x", ms=8, mew=2.2, color=INK, label=f"{main_all[0]} finetune (SPRT)"),
                 Line2D([], [], ls="", marker="o", ms=7, color=MODEL_COLOR[main_all[0]], mec=INK, label="SPRT good"),
-                Line2D([], [], ls="", marker="o", ms=4, mfc=SURFACE, mec=MODEL_COLOR[main_all[0]],
-                       label="score: stale trial (not counted)"),
                 Line2D([], [], color=INK2, lw=0.9, ls="-.", label="block-rule threshold"),
                 Line2D([], [], color=INK2, lw=1.7, label="solid = live model"),
                 Line2D([], [], color=INK2, lw=1.7, ls="--", label="dashed = background model")]
-    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 0.925 - 0.45 / h), ncol=5, frameon=False, fontsize=8.5)
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 0.925 - 0.65 / h), ncol=5, frameon=False, fontsize=8.5)
     w, l = math.log(p1 / p0), math.log((1 - p1) / (1 - p0))
     header(fig, f"sub{subject}: finetune gates per run",
            "Top: run accuracy = all scored trials from the run start. Grey = below the block-rule threshold: the block model "
            "finetunes at a 4-trial block end with ≥ 1 wrong while its run accuracy is here.\n"
            f"Strip: {main_all[0]}'s SPRT score (p0 {p0:g}, p1 {p1:g}, α {a_:g}, β {b_:g}): {w:+.3f} per right trial, {l:+.3f} per wrong; "
-           f"finetune at ≤ {lower:.2f} (grey), good at ≥ +{upper:.2f}, then back to 0.")
-    fig.subplots_adjust(top=0.925 - 1.35 / h, bottom=0.7 / h, left=0.08, right=0.83)  # header subtitle at 0.925
+           f"finetune at ≤ {lower:.2f} (grey), good at ≥ +{upper:.2f}, then back to 0.\n"
+           "Trials voted by the old weights while a finetune loaded (not counted online) continue by their result until "
+           "the line drops to 0 where the reset took effect.")
+    fig.subplots_adjust(top=0.925 - 1.55 / h, bottom=0.7 / h, left=0.08, right=0.83)  # header subtitle at 0.925
     fig.savefig(path, dpi=150)
     plt.close(fig)
 

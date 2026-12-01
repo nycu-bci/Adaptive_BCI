@@ -308,7 +308,15 @@ def test_sprt_scores_online_rows_keep_stale_trials_at_the_logged_score():
            "sprt": [{"trial": t, "model": "A", "correct": c, "step": s, "score": v, "decision": d} for t, c, s, v, d in rows]}
     sc = op.sprt_scores(run, "A", "sprt", (0.65, 0.85, 0.05, 0.2))
     assert [x[0] for x in sc] == [0, 1, 2, 3, 4] and sc[0][3] == "finetune"
-    assert [x[2] for x in sc] == [True, True, False, True, True] and sc[2][1] == 0.0
+    assert [x[2] for x in sc] == [True, True, False, True, True] and sc[2][1] == 0.0 and sc[2][4] is True
+
+
+def test_score_display_extends_stale_trials_then_drops_to_zero():
+    sc = [(0, -2.048, True, "finetune", False), (1, 0.0, False, "stale", True), (2, 0.0, False, "stale", False),
+          (3, 0.268, True, "", True), (4, 0.537, True, "", True)]
+    pts = op.score_display(sc, 0.65, 0.85)
+    assert [p[0] for p in pts] == [0, 1, 2, 2.5, 3, 4]
+    assert [round(p[1], 3) for p in pts] == [-2.048, -1.78, -2.627, 0.0, 0.268, 0.537]   # -2.048 +0.268 -0.847, then 0
 
 
 def test_run_accuracy_is_cumulative_over_scored_trials():
