@@ -311,6 +311,16 @@ def test_sprt_scores_online_rows_keep_stale_trials_at_the_logged_score():
     assert [x[2] for x in sc] == [True, True, False, True, True] and sc[2][1] == 0.0 and sc[2][4] is True
 
 
+def test_score_segments_restart_where_the_score_was_reset():
+    # online: decision at trial 8, trial 9 still counted (batched, from 0), reset when the finetune was applied,
+    # stale trial left out, trial 12 from 0 again
+    sc = [(0, -2.048, True, "finetune", False), (1, 0.268, True, "", True), (3, 0.268, True, "", True),
+          (4, 0.537, True, "", True)]
+    segs = op.score_segments(sc, 0.65, 0.85)
+    assert [[p[0] for p in s] for s in segs] == [[-0.5, 0], [0.5, 1], [2.5, 3, 4]]
+    assert segs[2][0] == (2.5, 0.0) and segs[2][-1] == (4, 0.537)
+
+
 def test_end_label_y_pushes_close_labels_apart():
     assert op.end_label_y([54.2, 62.4]) == [54.2, 62.4]                      # 8.2 apart: left as they are
     assert [round(y, 6) for y in op.end_label_y([79.2, 81.2])] == [76.7, 83.7]

@@ -708,6 +708,21 @@ def sprt_scores(run, model, gate, sp):
     return out
 
 
+def score_segments(scores, p0, p1, tol=0.002):
+    """Counted rows [(idx, score, counted, decision, correct)] -> segments [[(x, score)], ...], split wherever the score
+    restarted from 0 (score == that trial's step); each segment starts at (first idx - 0.5, 0) so the walk is drawn
+    from 0, and the stale trials before it are left as a gap."""
+    import math
+    w, l = math.log(p1 / p0), math.log((1 - p1) / (1 - p0))
+    segs = []
+    for i, v, _, _, ok in scores:
+        step = w if ok else l
+        if not segs or abs(v - step) < tol:
+            segs.append([(i - 0.5, 0.0)])
+        segs[-1].append((i, v))
+    return segs
+
+
 def end_label_y(values, min_gap=7.0):
     """Final values of the lines in one panel -> label heights, pushed apart (keeping their order) when closer than
     min_gap so the labels don't overlap."""
@@ -768,7 +783,9 @@ def fig_sprt_accuracy(sessions, path, subject):
                     if s["end"] == "good":
                         ax.plot(s["idx"][-1], acc_at.get(s["idx"][-1], np.nan), "o", color=col, ms=8, mec=INK, mew=1.2, zorder=6)
                 sc = [x for x in sprt_scores(run, m, gates[m], sp) if x[2]]  # counted trials only (no stale / unscored)
-                axs.plot([x[0] for x in sc], [x[1] for x in sc], "-o", color=col, lw=1.3, ms=2.8, zorder=4)
+                for seg in score_segments(sc, sp[0], sp[1]):
+                    axs.plot([p[0] for p in seg], [p[1] for p in seg], "-", color=col, lw=1.3, zorder=4)
+                    axs.plot([p[0] for p in seg[1:]], [p[1] for p in seg[1:]], "o", color=col, ms=2.8, zorder=4)
                 for i, v, _, dec, _ in sc:
                     if dec == "finetune":
                         axs.plot(i, v, "x", color=INK, ms=8, mew=2, zorder=6)
