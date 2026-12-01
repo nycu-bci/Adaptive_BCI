@@ -22,7 +22,8 @@ give accuracy only):
 Scoring per trial is the online rule: the live model by Unity's result (WRONG_CUT = wrong, else CUT = right), the
 background model by its replayed vote in the END line (MODEL_PREDICTION A= / B= vs LABEL). Label 1 = left hand, 0 = right.
 Outputs in --out (default python/analysis/results/online_performance/sub{S}_ses{N-M}/): summary.txt, trials.csv,
-fires.csv, figures p1-p3 (p3 = the finetune-gate SPRT drawn as accuracy since each reset, with the real finetunes) and erd_*.png.
+fires.csv, figures p1, p2, p3_sprt_accuracy_ses{N} (one per session: run accuracy of both models with their finetunes and
+the SPRT score per run) and erd_*.png.
 """
 import argparse
 import csv
@@ -707,25 +708,16 @@ def sprt_scores(run, model, gate, sp):
     return out
 
 
-def score_display(scores, p0, p1):
-    """Points to draw for the score strip: counted trials at their score; a run of not-counted (stale) trials keeps
-    moving from the last point by each trial's real result (unscored: flat), then the line drops to 0 just before the
-    next counted trial, where the online reset took effect. -> [(x, y)]"""
-    import math
-    w, l = math.log(p1 / p0), math.log((1 - p1) / (1 - p0))
-    pts, prev, gap = [], 0.0, False
-    for i, v, counted, _, ok in scores:
-        if counted:
-            if gap:
-                pts.append((i - 0.5, 0.0))
-            pts.append((i, v))
-            prev, gap = v, False
-        else:
-            if ok is not None:
-                prev += w if ok else l
-            pts.append((i, prev))
-            gap = True
-    return pts
+def end_label_y(values, min_gap=7.0):
+    """Final values of the lines in one panel -> label heights, pushed apart (keeping their order) when closer than
+    min_gap so the labels don't overlap."""
+    order = sorted(range(len(values)), key=lambda k: values[k])
+    ys = [float(v) for v in values]
+    for a, b in zip(order, order[1:]):
+        if ys[b] - ys[a] < min_gap:
+            mid = (ys[a] + ys[b]) / 2
+            ys[a], ys[b] = mid - min_gap / 2, mid + min_gap / 2
+    return ys
 
 
 def fig_sprt_accuracy(sessions, path, subject):
@@ -758,13 +750,15 @@ def fig_sprt_accuracy(sessions, path, subject):
                 a.axvline(b - 0.5, color=GRID, lw=0.6, zorder=0)
         ax.axhspan(-3, thr * 100, color=INK2, alpha=0.09, lw=0, zorder=0)
         ax.axhline(thr * 100, color=INK2, lw=0.9, ls="-.", zorder=1)
-        info = []
+        ends = []
         for m in MODELS:
             col = MODEL_COLOR[m]
             ra = run_accuracy(run["trials"], m)
             acc_at = {i: a * 100 for i, a in ra}
             xs, ys = [i for i, _ in ra], [a * 100 for _, a in ra]
             ax.plot(xs, ys, "-" if m == live else "--", color=col, lw=1.7, zorder=4)
+            if xs:
+                ends.append((m, xs[-1], ys[-1]))
             if m in main:
                 st = sprt_stretches(sprt_steps(run, m, gates[m], sp))
                 fp, unplaced = fire_points(run, m, gates[m], st)
@@ -773,12 +767,8 @@ def fig_sprt_accuracy(sessions, path, subject):
                 for s in st:
                     if s["end"] == "good":
                         ax.plot(s["idx"][-1], acc_at.get(s["idx"][-1], np.nan), "o", color=col, ms=8, mec=INK, mew=1.2, zorder=6)
-                sc = sprt_scores(run, m, gates[m], sp)
-                pts = score_display(sc, sp[0], sp[1])
-                axs.plot([p[0] for p in pts], [p[1] for p in pts], "-", color=col, lw=1.3, zorder=4)
-                trial_pts = [p for p in pts if float(p[0]).is_integer()]
-                axs.plot([p[0] for p in trial_pts], [p[1] for p in trial_pts], "o", color=col, ms=2.8, zorder=5)
-                smin = min([p[1] for p in pts] + [-2.5])
+                sc = [x for x in sprt_scores(run, m, gates[m], sp) if x[2]]  # counted trials only (no stale / unscored)
+                axs.plot([x[0] for x in sc], [x[1] for x in sc], "-o", color=col, lw=1.3, ms=2.8, zorder=4)
                 for i, v, _, dec, _ in sc:
                     if dec == "finetune":
                         axs.plot(i, v, "x", color=INK, ms=8, mew=2, zorder=6)
@@ -788,21 +778,20 @@ def fig_sprt_accuracy(sessions, path, subject):
                 fp, unplaced = fire_points(run, m, gates[m], [])
                 acc_le = lambda i: acc_at[max(k for k in acc_at if k <= i)] if any(k <= i for k in acc_at) else np.nan
                 ax.plot([p[0] for p in fp], [acc_le(p[0]) for p in fp], "s", color=col, ms=6, mec=INK, mew=0.8, zorder=6)
-            acc = accuracy(run["trials"], m)[0]
-            info.append(f"{m} acc {acc * 100:.0f}%, {len(fp) + unplaced} finetunes\n   ({gates[m]} gate)")
+        for (m, x, y), ly in zip(ends, end_label_y([e[2] for e in ends])):
+            ax.plot(x, y, "o", color=MODEL_COLOR[m], ms=5, zorder=6)
+            ax.text(x + 0.8, ly, f"{m} {y:.0f}%", fontsize=9, color=INK, va="center", ha="left", fontweight="semibold")
         axs.axhspan(-3.5, lower, color=INK2, alpha=0.12, lw=0, zorder=0)
         axs.axhspan(upper, 3.5, color=MODEL_COLOR[main[0]] if main else INK2, alpha=0.10, lw=0, zorder=0)
         axs.axhline(0, color=MUTED, lw=0.7, zorder=1)
-        axs.set_ylim(min(-2.8, smin - 0.3) if main else -2.8, 3.3)
+        axs.set_ylim(-2.8, 3.3)
         axs.set_yticks([lower, 0, upper], [f"{lower:.2f}", "0", f"+{upper:.2f}"], fontsize=8)
         axs.set_ylabel("SPRT\nscore", fontsize=8.5)
         ax.set_ylim(-3, 103)
         ax.set_yticks([0, 25, 50, 75, 100])
         ax.set_ylabel("run accuracy (%)")
         ax.tick_params(labelbottom=False)
-        ax.text(1.008, 0.5, f"{sess['name']} {run['name']}\nlive {live}\n" + "\n".join(info), transform=ax.transAxes,
-                fontsize=8.5, color=INK2, va="center")
-        axs.set_xlim(-1, xmax)
+        axs.set_xlim(-1, xmax + 4)  # room for the final-accuracy labels
         if k < len(rows) - 1:
             axs.tick_params(labelbottom=False)
     axes[-1][1].set_xlabel("trial in run (grid lines = 4-trial blocks)")
@@ -817,9 +806,10 @@ def fig_sprt_accuracy(sessions, path, subject):
                 Line2D([], [], color=INK2, lw=0.9, ls="-.", label="block-rule threshold"),
                 Line2D([], [], color=INK2, lw=1.7, label="solid = live model"),
                 Line2D([], [], color=INK2, lw=1.7, ls="--", label="dashed = background model")]
-    fig.text(0.02, 1 - 0.3 / h, f"sub{subject}: finetune gates per run", fontsize=12.5, fontweight="semibold", va="top")
+    names = ", ".join(s["name"] for s in sessions)
+    fig.text(0.02, 1 - 0.3 / h, f"sub{subject} {names}: finetune gates per run", fontsize=12.5, fontweight="semibold", va="top")
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.06, 1 - 0.75 / h), ncol=5, frameon=False, fontsize=8.5)
-    fig.subplots_adjust(top=1 - 1.6 / h, bottom=0.7 / h, left=0.08, right=0.83)
+    fig.subplots_adjust(top=1 - 1.6 / h, bottom=0.7 / h, left=0.08, right=0.97)
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
@@ -1161,7 +1151,9 @@ def main():
         w.writerows(fire_rows)
     fig_runs(sessions, os.path.join(out, "p1_accuracy_per_run.png"), subject)
     fig_timeline(sessions, cf, os.path.join(out, "p2_firing_timeline.png"), subject)
-    fig_sprt_accuracy(sessions, os.path.join(out, "p3_sprt_accuracy.png"), subject)
+    for sess in sessions:
+        if any(r["blocks"] for r in sess["runs"]):
+            fig_sprt_accuracy([sess], os.path.join(out, f"p3_sprt_accuracy_{sess['name']}.png"), subject)
 
     if not args.no_erd:
         task_win = ERD_METHODS[args.erd_baseline]["task"]
