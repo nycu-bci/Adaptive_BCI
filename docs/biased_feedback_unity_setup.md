@@ -9,10 +9,12 @@
 1. 用 Unity Hub 開 `unity_noVR`（確認 git 在 `biased-feedback` 分支）。
 2. 在 Project 視窗打開 `Assets/Scenes/MI_v2.unity`。
 3. `File > Save As...`，存成 `Assets/Scenes/MI_Task.unity`（名稱要完全一樣，`Config.task_scene = "MI_Task"`）。
-4. 在 MI_Task 的 Hierarchy 裡，把下面三個物件的勾勾取消（停用，不要刪）：
+4. 在 MI_Task 的 Hierarchy 裡，把下面四個物件的勾勾取消（停用，不要刪）：
    - `Audio_cube_spawner`（不產生方塊、不播歌）
    - `Score_Canvas`（不顯示分數）
    - `Speaker`
+   - `env` ▸ `fixation`（原本的 3D 白色十字；它的左右臂由 TCP 上的 ScaleRangeController 用 BeatSaber 的
+     未加權、平滑計算充電，會和 MITask 的藍色充電矛盾。`env` 其他部分是背景，保留）
 5. 下面這些物件保持啟用，不要動：
    - `GameManager`（上面有 TimeLogger 和 SceneLoaderManager）
    - `TCP`（TCP_Client）
@@ -27,7 +29,11 @@
 7. `GameObject > Create Empty`，命名為 `MITask`，在 Inspector 按 `Add Component`，加入 `MITaskController`。
    - 預設值就是實驗設定：每手 24 個 trial、同手最多連續 3 次、cue 1 s、MI 4 s、結果 1 s、休息 2–3 s。
    - `Auto Return To Lobby` 保持勾選：最後一個 trial 後顯示「Done」，3 秒（`End Delay`）後自動回 Lobby。
-   - 畫面元素（中央直條、兩側三角形、藍色充電、綠 / 紅結果）都由腳本在執行時產生，場景裡不用放任何 UI。
+   - 畫面元素（中央直條、兩側三角形、藍色充電、綠 / 紅結果）都由腳本產生，場景裡不用放任何 UI。
+   - 編輯模式預覽：不用按 Play，Game 視窗就會顯示 `Preview Screen` 選的畫面（Rest / Cue / MI / Success / Fail）。
+     `Preview Left` 選左或右，`Preview Charge` 是 MI 預覽的充電量。改顏色、大小、光暈時畫面會即時更新。
+     預覽物件不會存進場景（看得到 `MITaskCanvas`，但存檔時不會寫入）；按 Play 後才是真正的任務畫面。
+   - 光暈（光劍質感）：`Glow` 開關、`Glow Radius`（光暈寬度，預設 10 px）、`Glow Strength`（濃度，預設 0.35）。
    - 背景就是場景原本的樣子；只畫中間的直條和三角形，全部是實心、沒有外框，三角形貼著直條。
      中央直條是實心白色（取代原本的白色十字）；cue 是提示那一側的白色三角形；MI 期間兩側是灰色三角形，
      藍色從直條往外填；結果畫面直條和解碼那一側的三角形變綠或紅。
