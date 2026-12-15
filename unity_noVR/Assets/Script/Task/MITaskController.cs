@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Text;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -30,10 +29,16 @@ using UnityEngine.UI;
 //   Trial N CUE: t LABEL: x | Trial N START: t LABEL: x MODE: Task | Trial N CUT|WRONG_CUT: t | Trial N RESULT: t OK: 0/1
 //   Trial N END: t LABEL: x ; once per run: TASK_ORDER: seed=S 0,1,...
 // LABEL / predictions: 0 = right hand, 1 = left hand. START = MI onset, so Python's training window (START + 0..4 s) is the MI period.
-// Everything on screen is created by this script; the scene only needs this component plus the existing
-// TCP_Client, GameManager and SceneLoaderManager objects. In edit mode it draws the screen chosen in
-// previewScreen (not saved in the scene), so colours, sizes and glow can be tuned in the Inspector.
-[ExecuteAlways]  // edit mode: draws one preview screen (see previewScreen); the task itself runs only in Play
+//
+// Screen objects: made once with "建立畫面物件" in this component's ⋮ menu (Editor/MITaskScreenBuilder.cs)
+// and saved in the scene, so they can be moved and resized in the Scene view:
+//   MITaskCanvas ▸ Glow, Stimulus ▸ (Bar, RightTriangle ▸ Fill, LeftTriangle ▸ Fill), Info
+// Position and size come from these objects; colours, glow and timing from this component (the colours change
+// with every screen, so the objects' own colours are overwritten). The halos are generated in Glow (drawn below
+// the shapes, not saved, hidden in edit mode); they follow their shapes and are redrawn when a shape's size or
+// glowRadius changes. In edit mode the screen chosen in previewScreen is painted on the objects; the task itself
+// runs only in Play. The scene also needs the existing TCP_Client, GameManager and SceneLoaderManager objects.
+[ExecuteAlways]  // edit mode: paints one preview screen (see previewScreen) and keeps the halos on the shapes
 public class MITaskController : MonoBehaviour
 {
     public enum PreviewScreen { Rest, Cue, MI, Success, Fail }
@@ -59,10 +64,6 @@ public class MITaskController : MonoBehaviour
     public Color chargeColor = new Color(0.00f, 0.75f, 1.00f, 1f);  // saber blue charging fill during MI
     public Color successColor = new Color(0.25f, 0.62f, 0.30f, 1f);  // relative luminance ~0.52
     public Color failColor = new Color(1.00f, 0.35f, 0.35f, 1f);     // relative luminance ~0.49
-    // sizes in pixels at 1920 x 1080; triangles sit right next to the bar to keep the stimulus near fixation
-    public Vector2 barSize = new Vector2(36f, 180f);
-    public Vector2 triangleSize = new Vector2(80f, 90f);   // width (bar -> tip) x height
-    public float triangleGap = 0f;                          // bar edge -> triangle base (0 = touching)
     public float arrowUpdateInterval = 0.1f;
     public bool resultShowOtherSide = true;
 
@@ -71,29 +72,54 @@ public class MITaskController : MonoBehaviour
     public float glowRadius = 10f;                // halo width in pixels at 1920 x 1080
     [Range(0f, 1f)] public float glowStrength = 0.35f;  // halo opacity next to the shape
 
+    [Header("Screen objects (made by 建立畫面物件; move / resize them in the Scene)")]
+    public Image bar;
+    public Image rightTriangle;
+    public Image rightFill;       // child of rightTriangle, Filled from the bar outwards
+    public Image leftTriangle;    // mirrored (scale x = -1)
+    public Image leftFill;
+    public RectTransform glowLayer;  // generated halos; drawn before (below) the shapes
+    public TextMeshProUGUI infoText;  // "Done" after the last trial
+
     [Header("Edit-mode preview (not used in Play)")]
     public PreviewScreen previewScreen = PreviewScreen.MI;
     public bool previewLeft = true;                    // cue side / decoded side shown in the preview
     [Range(0f, 1f)] public float previewCharge = 0.4f;  // fill of the leading side in the MI preview
 
+    // one generated halo: follows its shape, redrawn when the shape's size or glowRadius changes
+    private class Halo
+    {
+        public Image image;
+        public RectTransform shape;
+        public bool triangle;
+        public Sprite sprite;
+        public Vector2 size;
+        public float radius = -1f;  // < 0: not drawn yet
+    }
+
     private TCP_Client tcp;
     private GameManager gm;
-    private Image bar, barHalo;
+    private Halo barHalo;
     // index 0 = right, 1 = left (= label coding)
-    private Image[] triBase = new Image[2], triFill = new Image[2], baseHalo = new Image[2], fillHalo = new Image[2];
-    private TextMeshProUGUI infoText;
+    private readonly Halo[] baseHalo = new Halo[2], fillHalo = new Halo[2];
+    private readonly List<Halo> halos = new List<Halo>();
     private bool paused = false;
     private bool showArrow = false;
     private float arrowTimer = 0f;
     private System.Random rng;
     private List<int> order;
     private int seed;
-    private GameObject canvasObj;
-    private readonly List<UnityEngine.Object> generated = new List<UnityEngine.Object>();  // textures / sprites
 
     void Start()
     {
         if (!Application.isPlaying) return;
+        if (!HasScreen())
+        {
+            Debug.LogError("[MITask] 找不到畫面物件：在 MITaskController 元件的 ⋮ 選單按「建立畫面物件」，"
+                + "再存場景。");
+            enabled = false;
+            return;
+        }
         tcp = TCP_Client.instance;
         gm = GameManager.instance;
         if (gm != null)
@@ -101,84 +127,29 @@ public class MITaskController : MonoBehaviour
             gm.onGameStopCallback += Pause;   // ESC (GameManager.TogglePause) -> stop before the next trial
             gm.onGameStartCallback += Resume;
         }
-        BuildScreen();
+        BuildGlow();
+        infoText.enabled = false;
         seed = Environment.TickCount & 0x7fffffff;
         rng = new System.Random(seed);
         order = MakeOrder(trialsPerHand, maxSameInRow, rng);
         StartCoroutine(RunTask());
     }
 
+    // Halo objects are only created or destroyed outside enable / disable (Unity refuses to destroy objects
+    // while they are being activated or deactivated): in Start, and in edit mode right after OnEnable /
+    // OnValidate. OnDisable only hides them and frees their textures.
+    void OnDisable()
+    {
+        ReleaseHalos();
+    }
+
     void OnDestroy()
     {
-        if (Application.isPlaying)
-            foreach (UnityEngine.Object o in generated)
-                if (o != null) Destroy(o);
         if (gm != null)
         {
             gm.onGameStopCallback -= Pause;
             gm.onGameStartCallback -= Resume;
         }
-    }
-
-    // ---------------- edit-mode preview ----------------
-    // Nothing here is saved in the scene (HideFlags.DontSave); Play mode builds the real screen in Start.
-    void OnEnable()
-    {
-        if (!Application.isPlaying) BuildPreview();
-    }
-
-    void OnDisable()
-    {
-        if (!Application.isPlaying) ClearScreen();
-    }
-
-#if UNITY_EDITOR
-    void OnValidate()
-    {
-        // objects cannot be created inside OnValidate: rebuild right after it (Inspector edits show at once)
-        UnityEditor.EditorApplication.delayCall += () =>
-        {
-            if (this != null && isActiveAndEnabled && !Application.isPlaying) BuildPreview();
-        };
-    }
-#endif
-
-    void BuildPreview()
-    {
-        ClearScreen();
-        BuildScreen();
-        foreach (Transform t in canvasObj.GetComponentsInChildren<Transform>(true))
-            t.gameObject.hideFlags = HideFlags.DontSave;
-        int side = previewLeft ? 1 : 0;
-        switch (previewScreen)
-        {
-            case PreviewScreen.Rest: ShowIdle(-1); break;
-            case PreviewScreen.Cue: ShowIdle(side); break;
-            case PreviewScreen.MI:
-                ShowIdle(-1);
-                SetCharge(previewLeft ? 0.5f + previewCharge / 2f : 0.5f - previewCharge / 2f);
-                break;
-            case PreviewScreen.Success: ShowResult(side, successColor); break;
-            case PreviewScreen.Fail: ShowResult(side, failColor); break;
-        }
-    }
-
-    void ClearScreen()
-    {
-        if (canvasObj != null) DestroyImmediate(canvasObj);
-        foreach (UnityEngine.Object o in generated)
-            if (o != null) DestroyImmediate(o);
-        generated.Clear();
-        canvasObj = null;
-    }
-
-    // remember a generated sprite + texture so they are destroyed with the screen
-    Sprite Keep(Sprite sprite)
-    {
-        if (!Application.isPlaying) sprite.texture.hideFlags = sprite.hideFlags = HideFlags.DontSave;
-        generated.Add(sprite.texture);
-        generated.Add(sprite);
-        return sprite;
     }
 
     void Pause() { paused = true; }
@@ -191,6 +162,65 @@ public class MITaskController : MonoBehaviour
         if (arrowTimer < arrowUpdateInterval) return;
         arrowTimer = 0f;
         SetCharge(BrainVote.LeftShare(History()));
+    }
+
+    void LateUpdate()
+    {
+        SyncGlow();  // edit mode: runs when something in the scene changed, e.g. a shape was dragged
+    }
+
+    bool HasScreen()
+    {
+        return bar != null && rightTriangle != null && rightFill != null && leftTriangle != null
+            && leftFill != null && glowLayer != null && infoText != null;
+    }
+
+    Image Base(int i) { return i == 1 ? leftTriangle : rightTriangle; }
+    Image Fill(int i) { return i == 1 ? leftFill : rightFill; }
+
+    // ---------------- edit-mode preview ----------------
+#if UNITY_EDITOR
+    void OnEnable()
+    {
+        if (!Application.isPlaying) RefreshLater();
+    }
+
+    void OnValidate()
+    {
+        if (!Application.isPlaying) RefreshLater();  // Inspector edits show at once
+    }
+
+    void RefreshLater()
+    {
+        UnityEditor.EditorApplication.delayCall += () =>
+        {
+            if (this != null && isActiveAndEnabled && !Application.isPlaying) RefreshPreview();
+        };
+    }
+#endif
+
+    // edit mode: rebuild the halos and paint the screen chosen in previewScreen (also called by the builder)
+    public void RefreshPreview()
+    {
+        if (!HasScreen())
+        {
+            ReleaseHalos();  // e.g. the screen objects were deleted or the build was undone
+            return;
+        }
+        BuildGlow();
+        infoText.enabled = false;
+        int side = previewLeft ? 1 : 0;
+        switch (previewScreen)
+        {
+            case PreviewScreen.Rest: ShowIdle(-1); break;
+            case PreviewScreen.Cue: ShowIdle(side); break;
+            case PreviewScreen.MI:
+                ShowIdle(-1);
+                SetCharge(previewLeft ? 0.5f + previewCharge / 2f : 0.5f - previewCharge / 2f);
+                break;
+            case PreviewScreen.Success: ShowResult(side, successColor); break;
+            case PreviewScreen.Fail: ShowResult(side, failColor); break;
+        }
     }
 
     // ---------------- trial order ----------------
@@ -289,20 +319,23 @@ public class MITaskController : MonoBehaviour
 
     // ---------------- screen ----------------
     // Every shape has a halo behind it (the saber-like glow) in the shape's colour at alpha glowStrength.
-    void Paint(Image shape, Image halo, bool on, Color c, bool glowing)
+    void Paint(Image shape, Halo halo, bool on, Color c, bool glowing)
     {
         shape.enabled = on;
         shape.color = c;
-        halo.enabled = on && glowing && glow;
-        halo.color = new Color(c.r, c.g, c.b, glowStrength);
+        if (halo == null || halo.image == null) return;
+        halo.image.enabled = on && glowing && glow;
+        halo.image.color = new Color(c.r, c.g, c.b, glowStrength);
     }
 
     // fill = part of triangle i from the bar outwards; its halo is cut at the same place
     void SetFill(int i, float fill)
     {
-        triFill[i].fillAmount = fill;
-        float w = triangleSize.x;
-        fillHalo[i].fillAmount = fill >= 1f ? 1f : (glowRadius + fill * w) / (w + 2f * glowRadius);
+        Fill(i).fillAmount = fill;
+        if (fillHalo[i] == null || fillHalo[i].image == null) return;
+        float w = Fill(i).rectTransform.rect.width;
+        float total = Mathf.Max(1e-3f, w + 2f * glowRadius);
+        fillHalo[i].image.fillAmount = fill >= 1f ? 1f : (glowRadius + fill * w) / total;
     }
 
     // both triangles grey, except side `cue` (0 = right, 1 = left) in glowing white; -1 = no cue. No fill,
@@ -311,8 +344,8 @@ public class MITaskController : MonoBehaviour
     {
         for (int i = 0; i < 2; i++)
         {
-            Paint(triBase[i], baseHalo[i], true, i == cue ? cueColor : idleColor, i == cue);
-            Paint(triFill[i], fillHalo[i], false, chargeColor, true);
+            Paint(Base(i), baseHalo[i], true, i == cue ? cueColor : idleColor, i == cue);
+            Paint(Fill(i), fillHalo[i], false, chargeColor, true);
         }
         Paint(bar, barHalo, true, barColor, true);
     }
@@ -325,7 +358,7 @@ public class MITaskController : MonoBehaviour
         int side = leftShare >= 0.5f ? 1 : 0;
         for (int i = 0; i < 2; i++)
         {
-            Paint(triFill[i], fillHalo[i], i == side && margin > 0.005f, chargeColor, true);
+            Paint(Fill(i), fillHalo[i], i == side && margin > 0.005f, chargeColor, true);
             SetFill(i, i == side ? margin : 0f);
         }
     }
@@ -335,75 +368,53 @@ public class MITaskController : MonoBehaviour
     {
         for (int i = 0; i < 2; i++)
         {
-            Paint(triBase[i], baseHalo[i], resultShowOtherSide && i != decodedSide, idleColor, false);
-            Paint(triFill[i], fillHalo[i], i == decodedSide, c, true);
+            Paint(Base(i), baseHalo[i], resultShowOtherSide && i != decodedSide, idleColor, false);
+            Paint(Fill(i), fillHalo[i], i == decodedSide, c, true);
             SetFill(i, 1f);
         }
         Paint(bar, barHalo, true, c, true);
     }
 
-    void BuildScreen()
+    // ---------------- glow ----------------
+    // Everything in glowLayer belongs to this script: it is cleared and rebuilt here. Draw order inside it: bar
+    // halo, then each side's base and fill halo (all below the shapes, as glowLayer comes before Stimulus).
+    void BuildGlow()
     {
-        canvasObj = new GameObject("MITaskCanvas", typeof(Canvas), typeof(CanvasScaler));
-        canvasObj.transform.SetParent(transform, false);
-        Canvas canvas = canvasObj.GetComponent<Canvas>();
-        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        canvas.sortingOrder = 500;  // above the scene, below TCP_Client's connection label (1000)
-        CanvasScaler scaler = canvasObj.GetComponent<CanvasScaler>();
-        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(1920, 1080);
-        scaler.matchWidthOrHeight = 0.5f;
-        Transform root = canvasObj.transform;
-
-        int texH = 128;
-        int texW = Mathf.Max(8, Mathf.RoundToInt(texH * triangleSize.x / triangleSize.y));
-        Sprite triangle = Keep(TriangleSprite(texW, texH));
-        Sprite barGlow = Keep(HaloSprite(barSize, glowRadius, false));
-        Sprite triangleGlow = Keep(HaloSprite(triangleSize, glowRadius, true));
-        Vector2 pad = 2f * glowRadius * Vector2.one;
-
-        // triangles: sprite points right (+x) with its base on the left; the left one is mirrored, so for both
-        // sides the base faces the bar and a Horizontal fill from Left grows from the bar towards the tip.
-        // Draw order = creation order: all halos, then the bar, then each side's base (cue / grey) and fill.
-        float x = barSize.x / 2f + triangleGap + triangleSize.x / 2f;
-        barHalo = NewImage("BarGlow", root, barGlow, barColor);
-        barHalo.rectTransform.sizeDelta = barSize + pad;
+        ReleaseHalos();
+        for (int k = glowLayer.childCount - 1; k >= 0; k--) Kill(glowLayer.GetChild(k).gameObject);
+        barHalo = AddHalo("BarGlow", bar, false, false);
         for (int i = 0; i < 2; i++)
         {
             string side = i == 1 ? "Left" : "Right";
-            float dir = i == 1 ? -1f : 1f;
-            baseHalo[i] = NewTriangle(side + "TriangleGlow", root, triangleGlow, triangleSize + pad, dir, x, false);
-            fillHalo[i] = NewTriangle(side + "FillGlow", root, triangleGlow, triangleSize + pad, dir, x, true);
+            baseHalo[i] = AddHalo(side + "TriangleGlow", Base(i), true, false);
+            fillHalo[i] = AddHalo(side + "FillGlow", Fill(i), true, true);
         }
-        bar = NewImage("Bar", root, null, barColor);
-        bar.rectTransform.sizeDelta = barSize;
-        for (int i = 0; i < 2; i++)
-        {
-            string side = i == 1 ? "Left" : "Right";
-            float dir = i == 1 ? -1f : 1f;
-            triBase[i] = NewTriangle(side + "Triangle", root, triangle, triangleSize, dir, x, false);
-            triFill[i] = NewTriangle(side + "Fill", root, triangle, triangleSize, dir, x, true);
-        }
-
-        GameObject textObj = new GameObject("Info", typeof(RectTransform), typeof(TextMeshProUGUI));
-        textObj.transform.SetParent(root, false);
-        infoText = textObj.GetComponent<TextMeshProUGUI>();
-        if (TMP_Settings.defaultFontAsset != null) infoText.font = TMP_Settings.defaultFontAsset;
-        infoText.fontSize = 48;
-        infoText.alignment = TextAlignmentOptions.Center;
-        infoText.color = barColor;
-        infoText.rectTransform.anchoredPosition = new Vector2(0f, -200f);
-        infoText.rectTransform.sizeDelta = new Vector2(800f, 100f);
-        infoText.enabled = false;
+        SyncGlow();
     }
 
-    // hidden triangle image on one side (dir -1 = left, mirrored); filled = Horizontal fill from the bar outwards
-    static Image NewTriangle(string name, Transform parent, Sprite sprite, Vector2 size, float dir, float x, bool filled)
+    // hide the halos and free their textures (the halo objects stay until the next BuildGlow)
+    void ReleaseHalos()
     {
-        Image img = NewImage(name, parent, sprite, Color.white);
-        img.rectTransform.sizeDelta = size;
-        img.rectTransform.anchoredPosition = new Vector2(dir * x, 0f);
-        img.rectTransform.localScale = new Vector3(dir, 1f, 1f);
+        foreach (Halo h in halos)
+        {
+            if (h.image != null)
+            {
+                h.image.enabled = false;
+                h.image.sprite = null;
+            }
+            FreeSprite(h);
+        }
+        halos.Clear();
+    }
+
+    Halo AddHalo(string name, Image shape, bool triangle, bool filled)
+    {
+        GameObject go = new GameObject(name, typeof(RectTransform), typeof(Image));
+        if (!Application.isPlaying) go.hideFlags = HideFlags.HideAndDontSave;
+        go.transform.SetParent(glowLayer, false);
+        Image img = go.GetComponent<Image>();
+        img.raycastTarget = false;
+        img.enabled = false;
         if (filled)
         {
             img.type = Image.Type.Filled;
@@ -411,55 +422,67 @@ public class MITaskController : MonoBehaviour
             img.fillOrigin = (int)Image.OriginHorizontal.Left;
             img.fillAmount = 0f;
         }
-        img.enabled = false;
-        return img;
+        Halo h = new Halo { image = img, shape = shape.rectTransform, triangle = triangle };
+        halos.Add(h);
+        return h;
     }
 
-    static Image NewImage(string name, Transform parent, Sprite sprite, Color color)
+    // put each halo on its shape: same centre, same scale (incl. mirroring), shape size + glowRadius on every side
+    void SyncGlow()
     {
-        GameObject go = new GameObject(name, typeof(RectTransform), typeof(Image));
-        go.transform.SetParent(parent, false);
-        Image img = go.GetComponent<Image>();
-        img.sprite = sprite;
-        img.color = color;
-        img.raycastTarget = false;
-        RectTransform rt = img.rectTransform;
-        rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0.5f, 0.5f);
-        rt.anchoredPosition = Vector2.zero;
-        return img;
-    }
-
-    // white filled isosceles triangle pointing right (+x): base on the left edge, apex at the middle of the
-    // right edge. Antialiased on the slanted edges; the base column is fully opaque, so it meets the bar
-    // without a seam.
-    static Sprite TriangleSprite(int w, int h)
-    {
-        Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
-        tex.wrapMode = TextureWrapMode.Clamp;
-        // slanted edges: from (0, 0) and (0, h) to (w, h / 2); unit normal length for the perpendicular distance
-        float half = h / 2f;
-        float norm = Mathf.Sqrt(half * half + w * w);
-        for (int y = 0; y < h; y++)
+        if (glowLayer == null || halos.Count == 0) return;
+        Vector3 layerScale = glowLayer.lossyScale;
+        bool laidOut = Mathf.Abs(layerScale.x) > 1e-6f && Mathf.Abs(layerScale.y) > 1e-6f;  // canvas has a size
+        foreach (Halo h in halos)
         {
-            for (int x = 0; x < w; x++)
-            {
-                float px = x + 0.5f, py = y + 0.5f;
-                float dBase = px;                                                  // distance to the base
-                float dSlant = (half * (w - px) - w * Mathf.Abs(py - half)) / norm; // distance to the nearer slanted edge
-                float dIn = Mathf.Min(dBase, dSlant);                              // > 0 inside
-                float a = Mathf.Clamp01(dIn + 0.5f);
-                tex.SetPixel(x, y, new Color(1f, 1f, 1f, a));
-            }
+            if (h.image == null || h.shape == null) continue;
+            Vector2 size = h.shape.rect.size;
+            if (h.radius < 0f || size != h.size || glowRadius != h.radius) Redraw(h, size);
+            if (!laidOut) continue;
+            RectTransform rt = h.image.rectTransform;
+            Vector3 centre = h.shape.TransformPoint(h.shape.rect.center);
+            Vector3 s = h.shape.lossyScale;
+            Vector3 scale = new Vector3(s.x / layerScale.x, s.y / layerScale.y, 1f);
+            Vector2 haloSize = size + 2f * glowRadius * Vector2.one;
+            // set only on a real change: every set counts as a scene change and makes the editor update again
+            if ((rt.position - centre).sqrMagnitude > 1e-4f) rt.position = centre;
+            if ((rt.localScale - scale).sqrMagnitude > 1e-8f) rt.localScale = scale;
+            if ((rt.sizeDelta - haloSize).sqrMagnitude > 1e-4f) rt.sizeDelta = haloSize;
         }
-        tex.Apply();
-        return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f));
+    }
+
+    void Redraw(Halo h, Vector2 size)
+    {
+        FreeSprite(h);
+        h.sprite = HaloSprite(size, glowRadius, h.triangle);
+        if (!Application.isPlaying) h.sprite.texture.hideFlags = h.sprite.hideFlags = HideFlags.DontSave;
+        h.image.sprite = h.sprite;
+        h.size = size;
+        h.radius = glowRadius;
+    }
+
+    static void FreeSprite(Halo h)
+    {
+        if (h.sprite == null) return;
+        Kill(h.sprite.texture);
+        Kill(h.sprite);
+        h.sprite = null;
+    }
+
+    static void Kill(UnityEngine.Object o)
+    {
+        if (o == null) return;
+        if (Application.isPlaying) Destroy(o);
+        else DestroyImmediate(o);
     }
 
     // soft halo for the glow: alpha 1 on the shape, Gaussian fall-off outside it (sigma = radius / 2). The shape
-    // (a rectangle, or a right-pointing triangle like TriangleSprite) of `size` sits `radius` in from every edge.
+    // (a rectangle, or a right-pointing triangle like the triangle sprite: base on the left edge, apex at the
+    // middle of the right edge) of `size` sits `radius` in from every edge.
     static Sprite HaloSprite(Vector2 size, float radius, bool triangle)
     {
-        int w = Mathf.CeilToInt(size.x + 2f * radius), h = Mathf.CeilToInt(size.y + 2f * radius);
+        int w = Mathf.Max(1, Mathf.CeilToInt(size.x + 2f * radius));
+        int h = Mathf.Max(1, Mathf.CeilToInt(size.y + 2f * radius));
         Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
         tex.wrapMode = TextureWrapMode.Clamp;
         Vector2 lo = new Vector2(radius, radius), hi = lo + size;

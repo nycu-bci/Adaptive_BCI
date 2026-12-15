@@ -29,10 +29,21 @@
 7. `GameObject > Create Empty`，命名為 `MITask`，在 Inspector 按 `Add Component`，加入 `MITaskController`。
    - 預設值就是實驗設定：每手 24 個 trial、同手最多連續 3 次、cue 1 s、MI 4 s、結果 1 s、休息 2–3 s。
    - `Auto Return To Lobby` 保持勾選：最後一個 trial 後顯示「Done」，3 秒（`End Delay`）後自動回 Lobby。
-   - 畫面元素（中央直條、兩側三角形、藍色充電、綠 / 紅結果）都由腳本產生，場景裡不用放任何 UI。
-   - 編輯模式預覽：不用按 Play，Game 視窗就會顯示 `Preview Screen` 選的畫面（Rest / Cue / MI / Success / Fail）。
-     `Preview Left` 選左或右，`Preview Charge` 是 MI 預覽的充電量。改顏色、大小、光暈時畫面會即時更新。
-     預覽物件不會存進場景（看得到 `MITaskCanvas`，但存檔時不會寫入）；按 Play 後才是真正的任務畫面。
+   - 建立畫面物件：在 `MITaskController` 元件標題列右邊的 ⋮（或在元件標題上按右鍵）選「建立畫面物件」。
+     `MITask` 底下會多出這些一般的場景物件：
+     `MITaskCanvas` ▸ `Glow`、`Stimulus` ▸ `Bar` / `RightTriangle` ▸ `Fill` / `LeftTriangle` ▸ `Fill`、`Info`。
+     第一次按的時候會建立三角形圖檔 `Assets/Material/UI/MITaskTriangle.png`（之後重複使用）。
+   - 調整位置和大小：在 Hierarchy 選 `Stimulus`，滑鼠移到 Scene 視窗按 F，畫面就會跳到刺激那裡
+     （Overlay 畫布在 Scene 裡很大，開 2D 模式比較好操作）。用 Rect Tool（快捷鍵 T）拖 `Bar`、`RightTriangle`、
+     `LeftTriangle`，或拖 `Stimulus` 整組移動。`LeftTriangle` 的 Scale X 是 -1（鏡像），不要改成正的；
+     `Fill` 會跟著三角形，不用動。光暈會自動跟著形狀重算。
+   - 顏色、光暈、時間都改 `MITaskController` 的欄位。物件自己的顏色和勾選狀態會被程式覆蓋，所以不要在物件上改顏色。
+     `Glow` 底下的光暈是程式產生的，不會存進場景，Hierarchy 也看不到，不要在 `Glow` 底下放東西。
+   - 再按一次「建立畫面物件」會刪掉舊的 `MITaskCanvas` 重建，位置和大小回到預設值（可以 Ctrl + Z 復原）。
+   - 沒有畫面物件就按 Play：Console 會出現紅字提醒，任務不會開始。
+   - 編輯模式預覽：不用按 Play，Game 視窗就會顯示 `Preview Screen` 選的畫面（Rest / Cue / MI / Success / Fail），
+     直接畫在上面這些物件上。`Preview Left` 選左或右，`Preview Charge` 是 MI 預覽的充電量。
+     改顏色或光暈時畫面會即時更新；按 Play 後才是真正的任務畫面。
    - 光暈（光劍質感）：`Glow` 開關、`Glow Radius`（光暈寬度，預設 10 px）、`Glow Strength`（濃度，預設 0.35）。
    - 背景就是場景原本的樣子；只畫中間的直條和三角形，全部是實心、沒有外框，三角形貼著直條。
      白色直條（取代原本的白色十字）和兩側深灰色三角形一直都在；cue 時提示那一側的三角形變白；
@@ -51,7 +62,10 @@
 ## 3. 大廳（Lobby）加「MI 任務」按鈕、移除 Adaptive / Static
 
 1. 打開 `Assets/Scenes/Lobby.unity`。
-2. 在 Hierarchy 找到現有的開始按鈕（`startButton`），選它後按 Ctrl + D 複製一個。
+2. 在 Hierarchy 找到現有的開始按鈕。它的物件名稱是 `Start`（`startButton` 是程式裡的欄位名稱），路徑是
+   `Song Select UI` ▸ `Canvas` ▸ `Image` ▸ `Horizontal` ▸ `infoR` ▸ `Song` ▸ `Content` ▸ `Back` ▸ `Elements` ▸ `Start`。
+   大廳裡還有好幾個也叫 `Start` 的物件，最穩的找法：選 `Song Select UI`，在 SongSelectMenu 元件的
+   `Start Button` 欄位單擊欄位裡的值，Hierarchy 會標出正確的按鈕。選它後按 Ctrl + D 複製一個。
 3. 把新按鈕的文字改成「MI 任務」，移到不會擋到其他按鈕的位置。
 4. 新按鈕 Inspector 的 `Button > On Click ()`：
    - 刪掉複製過來的事件（如果有）。
