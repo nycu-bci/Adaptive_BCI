@@ -2,6 +2,19 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-12-15 (biased-feedback experiment, branch `biased-feedback`)
+
+- [main_start.py](../python/main_start.py) now takes `--subject --session --group adaptive|static --bias left|right [--redo_last]`. `--live_model`, `--start_model` and `--start_from` are gone: A is always live and the daily schedule picks the checkpoints.
+- [experiment.py](../python/main/experiment.py) runs the day: assisted calibration (BeatSaber, sham feedback) -> standard calibration (MI_Task, M0) -> bias (MI_Task, label flip) -> washout (MI_Task, frozen M1). Progress is read from `run{N}/run_info.json`, so a crash or a wrong scene repeats the phase. Each run also writes `trials.csv`.
+- [session_plan.py](../python/main/Utils/session_plan.py): schedule, model assignment per phase and group, the fixed update schedule (bias runs only, every `experiment.update_interval` = 8 trials, no accuracy gate) and `--redo_last`.
+- [feedback_policy.py](../python/main/Utils/feedback_policy.py): what the live model sends to Unity. The label flip uses an integer counter (3 of every 10 suppressed-hand predictions, reset each bias run). Sham feedback uses a seeded 18-of-24 plan per hand and sends the planned hand 8 of every 10 predictions.
+- [offline_calibration.py](../python/main/EEG/offline_calibration.py): M0 (from cA_000, assisted runs, first 4 trials skipped) and M1 (from M0, standard runs; `--include_assisted` for the pilot comparison) are trained once, at the end of their phase.
+- [trial_scoring.py](../python/main/Utils/trial_scoring.py) `unity_vote` now uses float32 arithmetic like Unity. It matches `BrainVote.cs` on 1,500 test histories ([unity_vote_cases.txt](../python/tests/data/unity_vote_cases.txt)); the old float64 version differed in about 0.5% of borderline histories. [cut_compare/common.py](../python/analysis/cut_compare/common.py) now calls it instead of keeping its own copy.
+- Prediction logs and `predictions.csv` gain `sent` (the 0/1 sent to Unity) and `changed`. `pred` is always the model's raw prediction. Failures for training come from the raw-prediction vote, not from Unity's (flipped) result.
+- [config.json](../python/config.json): `trial_train_interval` 8, `finetune_gate` "fixed", new `experiment` section. The env vars `BCI_CONFIG` / `BCI_REALTIME_DIR` point to another config / data folder (used by the rehearsal).
+- Unity: [MITaskController.cs](../unity_noVR/Assets/Script/Task/MITaskController.cs) (MI_Task scene: bar + triangles, blue charging fill, green / red result, CUE / RESULT / TASK_ORDER markers), [BrainVote.cs](../unity_noVR/Assets/Script/Static/BrainVote.cs) (vote shared with AutoSaber), lobby `StartTask()`. Editor steps: [biased_feedback_unity_setup.md](biased_feedback_unity_setup.md).
+- Tests: [test_biased_feedback.py](../python/tests/test_biased_feedback.py). Full-day rehearsal with a fake Unity and a simulated LSL participant: [rehearsal_fake_unity.py](../python/tools/rehearsal_fake_unity.py).
+
 ## 2026-12-01 (analysis: SPRT accuracy figure; explainer on SPRT-era sessions)
 
 - [online_performance.py](../python/analysis/online_performance.py) `p3_sprt_accuracy.png` (`fig_sprt_accuracy`, `run_accuracy`, `sprt_scores`, `score_segments`, `sprt_steps`, `sprt_stretches`, `fire_points`). Each run has two panels.

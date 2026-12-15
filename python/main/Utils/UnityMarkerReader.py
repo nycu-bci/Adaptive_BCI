@@ -73,7 +73,9 @@ class UnityTCPReader:
                 global_value.unity_marker_string_stage = msg
                 if msg == config.GameSTATE.Calibration.value:
                     global_value.is_calibration_run = True
-                if msg == config.GameSTATE.TASK.value:  # MI_Task 場景 (偏誤回饋實驗)；用旗標而不是 stage 字串，避免被下一則 stage 蓋掉
+                if msg == config.GameSTATE.TASK.value:
+                    # MI_Task 場景 (偏誤回饋實驗)；用旗標而不是 stage
+                    # 字串，避免被下一則 stage 蓋掉
                     global_value.task_requested = True
                 print(f"{config.TAGS.INFO.value} set unity_marker_string_stage")
         if msg == config.RECEIVE_UNITY_MODEL_STR:  # send exist model
@@ -98,8 +100,11 @@ class UnityTCPReader:
         # 處理 log
         pat = re.compile(r'Trial\s+(\d+)\s+(START|CUT|WRONG_CUT|END):\s*([\d\.]+)(?:\s+LABEL:\s*(\d+))?', re.IGNORECASE)
         pat_eyes = re.compile(r'(Close eyes|Open eyes):\s*([\d\.]+)', re.IGNORECASE)
-        # MI_Task 的 CUE (提示出現) / RESULT (結果畫面) 與 TASK_ORDER：只寫進 log，訓練與計分的解析器不認得它們，會略過
-        pat_task = re.compile(r'(Trial\s+\d+\s+(CUE|RESULT):\s*[\d\.]+|TASK_ORDER:)', re.IGNORECASE)
+        # MI_Task 的 CUE (提示出現) / RESULT (結果畫面) 與 TASK_ORDER：
+        # 只寫進 log，訓練與計分的解析器不認得它們，會略過
+        pat_task = re.compile(
+            r'(Trial\s+\d+\s+(CUE|RESULT):\s*[\d\.]+|TASK_ORDER:)',
+            re.IGNORECASE)
         m = pat.match(msg)
 
         if not m:  # 沒有比對到 MI，判斷 eyes 邏輯
@@ -121,20 +126,24 @@ class UnityTCPReader:
             typ, idx, ts = None, None, None
             if m.re is pat:
                 typ, idx, ts = m.group(2).upper(), int(m.group(1)), float(m.group(3))
-            label = int(m.group(4)) if m.re is pat and m.group(4) is not None else None
+            label = None
+            if m.re is pat and m.group(4) is not None:
+                label = int(m.group(4))
             if typ == "START":
                 mode = re.search(r'MODE:\s*(\w+)', msg)
                 if mode:
                     global_value.run_mode = mode.group(1)
                 trial_scoring.on_trial_start(idx, ts)
-                global_value.feedback.on_trial_start(idx, label)  # 輔助校正：決定這個 trial 的假回饋結果
+                # 輔助校正：決定這個 trial 的假回饋結果
+                global_value.feedback.on_trial_start(idx, label)
                 if global_value.experiment is not None:
                     global_value.experiment.on_trial_start(idx, ts, label)
             elif typ in ("CUT", "WRONG_CUT"):
                 trial_scoring.on_trial_vote(idx, ts)
                 self.vote_ts[idx] = ts
                 if global_value.experiment is not None:
-                    global_value.experiment.on_trial_vote(idx, ts, typ == "CUT")
+                    global_value.experiment.on_trial_vote(
+                        idx, ts, typ == "CUT")
 
             line = msg
             if typ == "END":  # 只在 END 行附加 A/B 模型在投票時間 (CUT / WRONG_CUT，沒有就 END-0.70s) 的 Unity 式投票結果
@@ -161,8 +170,10 @@ class UnityTCPReader:
     @staticmethod
     def should_train_after(idx):
         """已知 MODE 時：每 trial_train_interval 個 trial (trial 編號從 0 起算) 檢查一次，只在 Adaptive 或 Calibration 歌曲 (Unity 送 Calibration 之後立刻送 MI，所以用 is_calibration_run 旗標而不是 stage 字串)"""
-        if global_value.experiment is not None:  # 偏誤回饋實驗：固定排程 (只有偏誤 run、每 update_interval 個 trial)
+        if global_value.experiment is not None:
+            # 偏誤回饋實驗：固定排程 (只有偏誤 run、每 update_interval 個 trial)
             return global_value.experiment.should_update(idx)
+
         if not global_value.run_mode:
             return False
         interval = 1 if config.FINETUNE_GATE == "sprt" else config.trial_train_interval  # SPRT：每個 trial 都計分

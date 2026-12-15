@@ -4,6 +4,7 @@
 import numpy as np
 import main.Utils.config as config
 import threading
+from main.Utils.feedback_policy import FeedbackController
 
 unity_marker_string_stage = config.GameSTATE.LOBBY.value  # unity 傳送 marker 到這個變數，儲存 config GameSTATE 對應的 str，一開始再 Lobby
 unity_marker_string_log = ""  # unity 傳送 marker 到這個變數，儲存 Start End CUT 的時間點，在 Utils UnityMarkerReader 改，game state 使用
@@ -49,7 +50,9 @@ is_calibration_run = False  # 本 run 的歌曲是 Calibration (收到 Calibrati
 run_mode = ""  # Unity START 行的 MODE: Adaptive / Static，由 UnityMarkerReader 更新，寫入 ab_blocks.csv
 live_model = "A"  #目前實際 live 的模型（auto 時會依表現切換）
 last_block_trials = None  # saveDataAsPtFromPointer 成功存檔時放入該 block 的 trial 時間與標籤；run_calibration 用完即清空
-prediction_logs = {"A": deque(maxlen=60000), "B": deque(maxlen=60000)}  # (time.time(), pred, prob_class1[, sent, changed])；pred 一律是模型的原始判決，sent = 實際送給 Unity 的 0/1 (只有 live 的模型有)
+# (time.time(), pred, prob_class1[, sent, changed])；pred 一律是模型的原始
+# 判決，sent = 實際送給 Unity 的 0/1 (只有 live 的模型有)
+prediction_logs = {"A": deque(maxlen=60000), "B": deque(maxlen=60000)}
 prediction_log_lock = threading.Lock()
 
 # ---- Unity 式計分與模型切換時機 (UnityMarkerReader / trial_scoring / game_state) ----
@@ -63,15 +66,20 @@ run_start_time = 0.0  # 本 run 開始的 time.time()，predictions.csv 只存�
 
 
 # ---- 偏誤回饋實驗 (main/experiment.py) ----
-from main.Utils.feedback_policy import FeedbackController
-feedback = FeedbackController()  # live 模型送給 Unity 的值：real / flip (偏誤) / sham (輔助校正)
-experiment = None  # main_start 建立的 main.experiment.Experiment；None = 舊流程
-task_requested = False  # Unity 大廳送出 "Task" (StartTask)；LobbyState 讀到後清掉
+# live 模型送給 Unity 的值：real / flip (偏誤) / sham (輔助校正)
+feedback = FeedbackController()
+# main_start 建立的 main.experiment.Experiment；None = 舊流程
+experiment = None
+# Unity 大廳送出 "Task" (StartTask)；LobbyState 讀到後清掉
+task_requested = False
 
 
 def reset_run_state():
     """進入新 run (Lobby) 時重設與單一 run 相關的狀態"""
-    global is_calibration_run, run_mode, trial_live, trial_start_ts, measured_vote_offset, vote_on_at, run_start_time, unity_marker_string_calibration, task_requested
+    global is_calibration_run, run_mode, trial_live, trial_start_ts
+    global measured_vote_offset, vote_on_at, run_start_time
+    global unity_marker_string_calibration, task_requested
+
     import time
     is_calibration_run = False
     run_mode = ""

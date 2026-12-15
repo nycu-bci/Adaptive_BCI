@@ -26,6 +26,9 @@ for _p in (PY_DIR, ANALYSIS_DIR):
 import main.Utils.config as config  # noqa: E402
 import main.Utils.preprocess as preprocess  # noqa: E402
 from main.Utils.trial_scoring import HISTORY_LENGTH  # noqa: E402
+from main.Utils.trial_scoring import (  # noqa: E402
+    unity_vote as _online_unity_vote,
+)
 from main.EEG.data_process_np import EEGDataLoader  # noqa: E402
 
 SESSION_DIR = os.path.join(PY_DIR, "main", "real_time_data", "sub01", "ses1")
@@ -47,18 +50,12 @@ END_RE = re.compile(r"Trial (\d+) END: ([\d.]+) LABEL: (\d)(?: MODEL_PREDICTION:
 
 # ---------------- votes ----------------
 def unity_vote(preds):
-    """Replica of trial_scoring.unity_vote: last 100 predictions, weights 1 -> 5, class-1 count adds round(weight)."""
-    preds = list(preds)[-HISTORY_LENGTH:]
-    n = len(preds)
-    if n < 2:
-        return None
-    total, count1 = 0.0, 0
-    for i, p in enumerate(preds):
-        w = 1.0 + 4.0 * i / (n - 1)
-        total += w
-        if p == 1:
-            count1 += round(w)
-    return 1 if count1 >= total / 2.0 else 0
+    """Unity's weighted vote on the last 100 predictions.
+
+    Uses trial_scoring.unity_vote itself (float32 arithmetic, identical to
+    Unity's BrainVote.cs), so analysis and online scoring cannot drift.
+    """
+    return _online_unity_vote(list(preds))
 
 
 def vote_margin(preds, label):

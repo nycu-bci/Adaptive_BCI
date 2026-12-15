@@ -25,9 +25,13 @@ def snapshot_logs():
 
 
 def unity_vote(preds):
-    """preds: 0/1 predictions, oldest first. Returns 0/1, or None if fewer than 2 predictions.
-    Same arithmetic as Unity (BrainVote.cs / AutoSaber): float32 weights Mathf.Lerp(1, 5, i / (n - 1)), float32 running
-    total, RoundToInt (half to even) of each left-hand weight, left if count1 >= total / 2."""
+    """Unity's weighted vote on 0/1 predictions (oldest first).
+
+    Returns 0/1, or None if fewer than 2 predictions. Same arithmetic as
+    Unity (BrainVote.cs / AutoSaber): float32 weights
+    Mathf.Lerp(1, 5, i / (n - 1)), float32 running total, RoundToInt
+    (half to even) of each left-hand weight, left if count1 >= total / 2.
+    """
     preds = preds[-HISTORY_LENGTH:]
     n = len(preds)
     if n < 2:
@@ -40,7 +44,8 @@ def unity_vote(preds):
         weight = f32(1.0) + f32(4.0) * tt
         total = f32(total + weight)
         if p == 1:
-            count1 += int(round(float(weight)))  # C# Mathf.RoundToInt also rounds half to even
+            # C# Mathf.RoundToInt also rounds half to even
+            count1 += int(round(float(weight)))
     return 1 if f32(count1) >= total / f32(2.0) else 0
 
 
@@ -63,19 +68,30 @@ def unity_vote_at(log, t):
 
 
 def sent_values_up_to(log, t):
-    """The 0/1 the model actually sent to Unity up to time t (entries without a sent value are skipped)."""
-    return [e[3] for e in log if e[0] <= t and len(e) > 3 and e[3] is not None]
+    """Return the 0/1 the model actually sent to Unity up to time t.
+
+    Entries without a sent value are skipped.
+    """
+    return [e[3] for e in log
+            if e[0] <= t and len(e) > 3 and e[3] is not None]
 
 
 def sent_vote_at(log, t):
-    """Unity-style vote from what was sent (after label flip / sham): should equal Unity's own result."""
+    """Unity-style vote from what was sent (after label flip / sham).
+
+    Should equal Unity's own result.
+    """
     return unity_vote(sent_values_up_to(log, t))
 
 
 def changed_in_vote_window(log, t):
-    """How many of the last HISTORY_LENGTH sent values up to time t were changed (flip / sham)."""
-    entries = [e for e in log if e[0] <= t and len(e) > 4 and e[3] is not None][-HISTORY_LENGTH:]
-    return sum(1 for e in entries if e[4])
+    """Count the changed (flip / sham) values among the last sent ones.
+
+    Looks at the last HISTORY_LENGTH sent values up to time t.
+    """
+    entries = [e for e in log
+               if e[0] <= t and len(e) > 4 and e[3] is not None]
+    return sum(1 for e in entries[-HISTORY_LENGTH:] if e[4])
 
 
 def vote_info(t):
@@ -106,10 +122,13 @@ def model_prediction_suffix(end_ts, logs=None, vote_ts=None, live=None):
 def score_block(trials, logs=None, trial_live=None, raw_for_live=None):
     """
     trials: {idx: {'end','label','cut'?,'wrong_cut'?}} from the log; trial_live: {idx: broadcasting model at the vote}.
-    raw_for_live: score the broadcasting model from its own raw predictions too (biased-feedback experiment, where
-    Unity's result comes from flipped / sham values). Default: True when an experiment is running.
+    raw_for_live: score the broadcasting model from its own raw
+    predictions too (biased-feedback experiment, where Unity's result
+    comes from flipped / sham values). Default: True when an experiment
+    is running.
     Returns (scores, per_trial): scores = {name: (n_correct, n_scored)};
-    per_trial = {idx: {'vote_ts', 'live', 'unity', 'A': bool|None, 'B': bool|None}} (None = could not be scored).
+    per_trial = {idx: {'vote_ts', 'live', 'unity', 'A': bool|None,
+    'B': bool|None}} (None = could not be scored).
     """
     if raw_for_live is None:
         raw_for_live = global_value.experiment is not None
@@ -179,8 +198,11 @@ def wait_vote_flag_off(timeout=VOTE_WAIT_TIMEOUT_S, poll=0.02):
 
 
 def dump_predictions(path=None, since=None):
-    """把本 run 的所有預測 (A、B) 寫成 run{N}/predictions.csv：model, time, pred (原始判決), prob1, sent (送給 Unity 的
-    0/1，只有 live 模型有), changed (sent 被改 label / 假回饋改過 = 1)"""
+    """把本 run 的所有預測 (A、B) 寫成 run{N}/predictions.csv
+
+    欄位：model, time, pred (原始判決), prob1, sent (送給 Unity 的 0/1，
+    只有 live 模型有), changed (sent 被改 label / 假回饋改過 = 1)
+    """
     path = path or os.path.join(config.getRunDataDir(), "predictions.csv")
     since = global_value.run_start_time if since is None else since
     logs = snapshot_logs()
@@ -190,7 +212,11 @@ def dump_predictions(path=None, since=None):
         for name in ("A", "B"):
             for e in logs[name]:
                 if e[0] >= since:
-                    sent = e[3] if len(e) > 3 and e[3] is not None else ""
-                    changed = int(bool(e[4])) if len(e) > 4 and sent != "" else ""
-                    w.writerow([name, f"{e[0]:.3f}", e[1], f"{e[2]:.4f}", sent, changed])
+                    sent, changed = "", ""
+                    if len(e) > 3 and e[3] is not None:
+                        sent = e[3]
+                        changed = int(bool(e[4])) if len(e) > 4 else ""
+                    w.writerow([name, f"{e[0]:.3f}", e[1], f"{e[2]:.4f}",
+                                sent, changed])
+
     return path

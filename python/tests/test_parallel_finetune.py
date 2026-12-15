@@ -56,7 +56,8 @@ class Env:
         self.saved_gate = (config.FINETUNE_GATE, config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA,
                            config.FINETUNE_GATES, config.FINETUNE_ACC_THRESHOLD)
         self.saved_interval = config.trial_train_interval
-        config.trial_train_interval = 4  # 舊流程的測試用 4-trial block (config.json 的實驗設定是 8)
+        # 舊流程的測試用 4-trial block (config.json 的實驗設定是 8)
+        config.trial_train_interval = 4
         config.FINETUNE_GATES = {"A": "sprt", "B": "sprt"}  # 各模型的 gate；FINETUNE_GATE = "block" 時一律 block
         config.FINETUNE_ACC_THRESHOLD = 0.75
         config.FINETUNE_GATE = "block"  # 舊測試照舊走 block gate；SPRT 測試自己切換
@@ -532,7 +533,11 @@ def test_predictions_csv():
             gv.prediction_logs["B"].append((21.0, 1, 0.6))
         path = ts.dump_predictions(since=15.0)
         assert path == os.path.join(env.dir, "predictions.csv")
-        assert open(path).read().splitlines() == ["model,time,pred,prob1,sent,changed", "A,20.000,1,0.8000,,", "B,21.000,1,0.6000,,"]
+        assert open(path).read().splitlines() == [
+            "model,time,pred,prob1,sent,changed",
+            "A,20.000,1,0.8000,,",
+            "B,21.000,1,0.6000,,",
+        ]
     finally:
         env.close()
 
@@ -1100,10 +1105,14 @@ def test_sprt_real_save_keeps_a_single_trial():
 def test_sprt_config_keys_read():
     adapt = config.JSON_CONFIG.get("online_adaptation", {})
     assert config.parse_finetune_gates(adapt.get("finetune_gate")) == config.FINETUNE_GATES  # "sprt" or {"A": .., "B": ..}
-    # biased-feedback branch: config.json uses the fixed schedule (main/experiment.py decides the updates)
-    assert config.FINETUNE_GATES == {"A": "fixed", "B": "fixed"} and config.FINETUNE_GATE == "fixed"
+    # biased-feedback branch: config.json uses the fixed schedule
+    # (main/experiment.py decides the updates)
+    assert config.FINETUNE_GATES == {"A": "fixed", "B": "fixed"}
+    assert config.FINETUNE_GATE == "fixed"
     assert config.gate_of("A") == config.gate_of("B") == "fixed"
-    assert config.parse_finetune_gates({"A": "sprt", "B": "block"}) == {"A": "sprt", "B": "block"}
+    mixed = {"A": "sprt", "B": "block"}
+    assert config.parse_finetune_gates(mixed) == mixed
+
     assert (config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA) == (0.65, 0.85, 0.05, 0.2)
 
 

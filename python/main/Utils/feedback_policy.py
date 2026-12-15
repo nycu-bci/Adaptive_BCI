@@ -1,20 +1,33 @@
 """
-What the live model sends to Unity in the biased-feedback experiment (no torch / EEG / Unity needed).
+What the live model sends to Unity in the biased-feedback experiment.
 
-  FixedRatio   : "num of every den" pattern with an integer counter (acc += num; acc >= den -> hit, acc -= den).
-                 Integer arithmetic, so 3/10 hits exactly at the 4th, 7th and 10th call (a float 0.3 would drift).
-  FlipCounter  : bias runs. Each prediction of the suppressed hand adds 3 to self.flip_counter; when it reaches 10
-                 that prediction is sent as the favoured hand and 10 is subtracted -> exactly 3 of every 10
-                 suppressed predictions are flipped. Favoured-hand predictions are never touched.
-  ShamSchedule : assisted calibration. Per run, each hand gets a fixed list of outcomes (18 successes of 24),
-                 shuffled with a seed built from subject / session / run, consumed in trial order.
-  FeedbackController : one object shared by the live predictor thread and the TCP thread.
-                 mode "real" -> send the model's prediction; "flip" -> FlipCounter; "sham" -> between START and END
-                 send the trial's planned outcome hand 8 of every 10 predictions (other hand 2 of 10), so the
-                 charging display looks real and Unity's weighted vote always gives the planned outcome;
-                 outside a trial send the model's prediction.
+No torch / EEG / Unity needed.
+
+FixedRatio
+    "num of every den" pattern with an integer counter (acc += num;
+    acc >= den -> hit, acc -= den). Integer arithmetic, so 3/10 hits
+    exactly at the 4th, 7th and 10th call (a float 0.3 would drift).
+FlipCounter
+    Bias runs. Each prediction of the suppressed hand adds 3 to
+    self.flip_counter; when it reaches 10 that prediction is sent as the
+    favoured hand and 10 is subtracted, so exactly 3 of every 10
+    suppressed predictions are flipped. Favoured-hand predictions are
+    never touched.
+ShamSchedule
+    Assisted calibration. Per run, each hand gets a fixed list of
+    outcomes (18 successes of 24), shuffled with a seed built from
+    subject / session / run, consumed in trial order.
+FeedbackController
+    One object shared by the live predictor thread and the TCP thread.
+    Mode "real" sends the model's prediction; "flip" uses FlipCounter;
+    "sham" sends, between START and END, the trial's planned outcome
+    hand 8 of every 10 predictions (other hand 2 of 10), so the charging
+    display looks real and Unity's weighted vote always gives the planned
+    outcome. Outside a trial it sends the model's prediction.
+
 Prediction coding (same as Unity LABEL): 0 = right hand, 1 = left hand.
 """
+
 import random
 import threading
 
@@ -22,7 +35,11 @@ RIGHT, LEFT = 0, 1
 
 
 def suppressed_hand(bias):
-    """left-bias day favours the left hand (1) and suppresses the right hand (0); right-bias day the opposite."""
+    """Return the hand whose predictions are flipped on a `bias` day.
+
+    A left-bias day favours the left hand (1) and suppresses the right
+    hand (0); a right-bias day is the opposite.
+    """
     if bias == "left":
         return RIGHT
     if bias == "right":
@@ -76,7 +93,9 @@ class FlipCounter:
 
     @property
     def ratio(self):
-        return self.n_flipped / self.n_suppressed if self.n_suppressed else None
+        return (
+            self.n_flipped / self.n_suppressed if self.n_suppressed else None
+        )
 
 
 def sham_seed(subject, session, run):
@@ -91,13 +110,19 @@ class ShamSchedule:
         rng = random.Random(seed)
         self.plan = {}
         for hand in (RIGHT, LEFT):
-            outcomes = [True] * successes + [False] * (trials_per_hand - successes)
+            outcomes = [True] * successes + [False] * (
+                trials_per_hand - successes
+            )
             rng.shuffle(outcomes)
             self.plan[hand] = outcomes
         self.used = {RIGHT: 0, LEFT: 0}
 
     def next_outcome(self, label):
-        """Planned outcome for the next trial cued with `label`. Past the planned length -> success."""
+        """Return the planned outcome of the next trial cued with `label`.
+
+        Past the planned length every trial is a success.
+        """
+
         label = int(label)
         i = self.used[label]
         self.used[label] += 1
@@ -119,17 +144,32 @@ class FeedbackController:
 
     def set_real(self):
         with self._lock:
-            self.mode, self.flip, self.sham, self.trial = "real", None, None, None
+            self.mode, self.flip, self.sham, self.trial = (
+                "real",
+                None,
+                None,
+                None,
+            )
             self.sham_targets = {}
 
     def set_flip(self, suppressed, step=3, den=10):
         with self._lock:
-            self.mode, self.flip, self.sham, self.trial = "flip", FlipCounter(suppressed, step, den), None, None
+            self.mode, self.flip, self.sham, self.trial = (
+                "flip",
+                FlipCounter(suppressed, step, den),
+                None,
+                None,
+            )
             self.sham_targets = {}
 
     def set_sham(self, schedule, send_num=8, send_den=10):
         with self._lock:
-            self.mode, self.flip, self.sham, self.trial = "sham", None, schedule, None
+            self.mode, self.flip, self.sham, self.trial = (
+                "sham",
+                None,
+                schedule,
+                None,
+            )
             self.sham_ratio = FixedRatio(send_num, send_den)
             self.sham_targets = {}
 
@@ -163,5 +203,9 @@ class FeedbackController:
         with self._lock:
             if self.mode != "flip":
                 return None
-            return {"suppressed": self.flip.suppressed, "n_suppressed": self.flip.n_suppressed,
-                    "n_flipped": self.flip.n_flipped, "ratio": self.flip.ratio}
+            return {
+                "suppressed": self.flip.suppressed,
+                "n_suppressed": self.flip.n_suppressed,
+                "n_flipped": self.flip.n_flipped,
+                "ratio": self.flip.ratio,
+            }

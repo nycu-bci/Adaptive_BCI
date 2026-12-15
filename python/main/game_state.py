@@ -60,7 +60,8 @@ class GameState(ABC):
         game.eeg_reader.end_read_eeg_thread()
         game.unity_reader.stop_and_save_log()
         game.dump_predictions()
-        if global_value.experiment is not None:  # 偏誤回饋實驗：這個 run 算完成，寫 trials.csv 與 run_info.json
+        if global_value.experiment is not None:
+            # 偏誤回饋實驗：這個 run 算完成，寫 trials.csv 與 run_info.json
             try:
                 global_value.experiment.finish_run()
             except Exception as e:
@@ -83,7 +84,8 @@ class LobbyState(GameState):
         global_value.reset_run_state()
         print(f"\n{config.TAGS.INFO.value} [DEBUG] 目前 Run 編號: {global_value.runCount}")
         game.resetFilePointers()  # 新 run 重設 pointer
-        if global_value.experiment is not None:  # 偏誤回饋實驗：階段結束時訓練 M0 / M1，並依排程設定 A、B
+        if global_value.experiment is not None:
+            # 偏誤回饋實驗：階段結束時訓練 M0 / M1，並依排程設定 A、B
             global_value.experiment.prepare_lobby()
         game.reload_predictors()
         game.eeg_reader.start_read_eeg_thread()
@@ -111,25 +113,34 @@ class LobbyState(GameState):
         elif global_value.unity_marker_string_stage == config.GameSTATE.MI.value:
             game.change_state(MIState())
 
-
     @staticmethod
     def update_experiment(game):
-        """偏誤回饋實驗：模型由 Python 排程決定 (不接受大廳選模型)；MI 任務場景 -> task，BeatSaber 歌曲 -> beatsaber"""
+        """偏誤回饋實驗：模型由 Python 排程決定 (不接受大廳選模型)
+
+        MI 任務場景 -> task，BeatSaber 歌曲 -> beatsaber
+        """
         if global_value.update_model:
-            print(f"{config.TAGS.WARNING.value} 實驗中模型由 Python 排程決定，忽略大廳選的模型")
+            print(f"{config.TAGS.WARNING.value} 實驗中模型由 Python 排程決定，"
+                  "忽略大廳選的模型")
             global_value.update_model = False
-        if global_value.unity_marker_string_calibration == config.RECEIVE_UNITY_CALIBRATION_START_STR:
+        calibration_start = config.RECEIVE_UNITY_CALIBRATION_START_STR
+        if global_value.unity_marker_string_calibration == calibration_start:
             global_value.unity_marker_string_calibration = ""
         stage = global_value.unity_marker_string_stage
+        mi_stages = (config.GameSTATE.Calibration.value,
+                     config.GameSTATE.MI.value)
         if global_value.task_requested or stage == config.GameSTATE.TASK.value:
             global_value.task_requested = False
             game.change_state(ExperimentRunState("task"))
-        elif stage in (config.GameSTATE.Calibration.value, config.GameSTATE.MI.value):
+        elif stage in mi_stages:
             game.change_state(ExperimentRunState("beatsaber"))
 
 
 class ExperimentRunState(GameState):
-    """偏誤回饋實驗的一個 run (BeatSaber 輔助校正或 MI 任務)。只有偏誤 run 會更新，每 update_interval 個 trial 一次"""
+    """偏誤回饋實驗的一個 run (BeatSaber 輔助校正或 MI 任務)
+
+    只有偏誤 run 會更新，每 update_interval 個 trial 一次。
+    """
 
     def __init__(self, scene):
         super().__init__()
@@ -137,7 +148,9 @@ class ExperimentRunState(GameState):
 
     @property
     def name(self):
-        return config.GameSTATE.TASK.value if self.scene == "task" else config.GameSTATE.MI.value
+        if self.scene == "task":
+            return config.GameSTATE.TASK.value
+        return config.GameSTATE.MI.value
 
     def start(self, game):
         print(f"\n{config.TAGS.INFO.value} 進入實驗 run（場景 {self.scene}）")
@@ -146,10 +159,12 @@ class ExperimentRunState(GameState):
         global_value.experiment.begin_run(self.scene, game)
 
     def update(self, game):
-        if global_value.unity_marker_string_stage == config.GameSTATE.LOBBY.value:
+        stage = global_value.unity_marker_string_stage
+        if stage == config.GameSTATE.LOBBY.value:
             self.go_to_lobby(game)
             return
-        if global_value.unity_marker_string_calibration == config.RECEIVE_UNITY_CALIBRATION_START_STR:
+        calibration_start = config.RECEIVE_UNITY_CALIBRATION_START_STR
+        if global_value.unity_marker_string_calibration == calibration_start:
             global_value.unity_marker_string_calibration = ""
             self.fixed_update(game)
 
@@ -158,7 +173,13 @@ class ExperimentRunState(GameState):
         exp = global_value.experiment
         print(f"\n{config.TAGS.INFO.value} 固定排程更新（gates {exp.gates()}）")
         game.saveDataAsPtFromPointer()
-        game.ft_pipeline.run_calibration(sprt={"gates": exp.gates(), "trigger": "fixed", "switch_scores": None, "scores": {}})
+        game.ft_pipeline.run_calibration(sprt={
+            "gates": exp.gates(),
+            "trigger": "fixed",
+            "switch_scores": None,
+            "scores": {},
+        })
+
         game.dump_predictions()
         changed = game.ft_pipeline.models_changed
         game.swap_in_new_models()

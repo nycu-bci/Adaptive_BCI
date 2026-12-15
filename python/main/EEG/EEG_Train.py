@@ -365,12 +365,16 @@ class EEGFineTunePipeline:
                 self._decide_live(sprt["switch_scores"])
             gates = sprt["gates"]
         failures = self._failures_per_model(train_data, per_trial)
-        if global_value.experiment is not None:  # 偏誤回饋實驗：失敗判定來自原始判決，存回 .pt 供重開 Python 時重建 replay buffer
+        if global_value.experiment is not None:
+            # 偏誤回饋實驗：失敗判定來自原始判決，
+            # 存回 .pt 供重開 Python 時重建 replay buffer
             from main.experiment import save_failures
             try:
                 save_failures(latest_data_path, failures)
             except Exception as e:
-                print(f"{config.TAGS.WARNING.value} failures 寫回 {latest_data_path} 失敗: {e}")
+                print(f"{config.TAGS.WARNING.value} failures 寫回 "
+                      f"{latest_data_path} 失敗: {e}")
+
 
         failed = []
         trained = {}

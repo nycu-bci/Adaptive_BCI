@@ -1,0 +1,68 @@
+# 偏誤回饋實驗：Unity Editor 設定步驟
+
+適用分支：`biased-feedback`。程式碼已經寫好（`MITaskController.cs`、`BrainVote.cs`、
+`SongSelectMenu.StartTask()`、`SceneLoaderManager.LoadTaskStage()`），這份文件只列出要在 Unity Editor 裡手動做的事。
+做完之後，請把新增和改動的 `.unity` / `.meta` 檔 commit 到 `biased-feedback`。
+
+## 1. 建立 MI_Task 場景
+
+1. 用 Unity Hub 開 `unity_noVR`（確認 git 在 `biased-feedback` 分支）。
+2. 在 Project 視窗打開 `Assets/Scenes/MI_v2.unity`。
+3. `File > Save As...`，存成 `Assets/Scenes/MI_Task.unity`（名稱要完全一樣，`Config.task_scene = "MI_Task"`）。
+4. 在 MI_Task 的 Hierarchy 裡，把下面三個物件的勾勾取消（停用，不要刪）：
+   - `Audio_cube_spawner`（不產生方塊、不播歌）
+   - `Score_Canvas`（不顯示分數）
+   - `Speaker`
+5. 下面這些物件保持啟用，不要動：
+   - `GameManager`（上面有 TimeLogger 和 SceneLoaderManager）
+   - `TCP`（TCP_Client）
+   - `auto_saber`（TimeLogger 啟動時需要 AutoSaber.instance；沒有方塊時光劍不會揮）
+   - `UnDestroyData`、`Manager`、`Player` / 相機
+   - 如果畫面上看得到光劍、而你不想讓受試者看到，只停用光劍的「模型子物件」（MeshRenderer 那一層），
+     不要停用掛著 AutoSaber 腳本的物件本身。
+6. GameManager 的 `Now Stage` 不用改。
+7. `GameObject > Create Empty`，命名為 `MITask`，在 Inspector 按 `Add Component`，加入 `MITaskController`。
+   - 預設值就是實驗設定：每手 24 個 trial、同手最多連續 3 次、cue 1 s、MI 4 s、結果 1 s、休息 2–3 s。
+   - 畫面元素（中央直條、兩側三角形、藍色充電、綠 / 紅結果）都由腳本在執行時產生，場景裡不用放任何 UI。
+   - 背景就是場景原本的樣子；只畫中間的直條和三角形。
+   - `Result Show Both Outlines` 預設勾選：結果畫面兩側外框都在，解碼出來那一側填滿。
+     取消勾選就只顯示解碼那一側（和草圖一樣）。
+8. 存檔（Ctrl + S）。
+
+## 2. Build Settings
+
+1. `File > Build Settings...`
+2. 把 `Assets/Scenes/MI_Task.unity` 拖進 `Scenes In Build`，確認有勾選。
+3. 現有的 `Lobby`、`MI_v2` 保持勾選。`MI_Cross` 之後會刪，現在不用管。
+
+## 3. 大廳（Lobby）加「MI 任務」按鈕、移除 Adaptive / Static
+
+1. 打開 `Assets/Scenes/Lobby.unity`。
+2. 在 Hierarchy 找到現有的開始按鈕（`startButton`），選它後按 Ctrl + D 複製一個。
+3. 把新按鈕的文字改成「MI 任務」，移到不會擋到其他按鈕的位置。
+4. 新按鈕 Inspector 的 `Button > On Click ()`：
+   - 刪掉複製過來的事件（如果有）。
+   - 按 `+`，把掛著 `SongSelectMenu` 的物件拖進欄位，函式選 `SongSelectMenu > StartTask ()`。
+   - 注意：原本的開始按鈕是在程式裡用 `AddListener(StartGame)` 綁定的，複製出來的按鈕不會自動帶這個綁定，
+     所以只要在 On Click 加 `StartTask` 就好。
+5. 停用顯示 Adaptive / Static 的物件（`SongSelectMenu` 的 `condition_text` 欄位指向的那個，以及切換它的按鈕 / Toggle）。
+   受試者看不到組別名稱（盲化）；組別由 Python 的 `--group` 決定。
+6. 存檔。
+
+## 4. 測試（請截圖給我）
+
+1. 開 Python：
+   `python python/main_start.py --subject 99 --session 1 --group adaptive --bias left`
+2. Unity 按 Play，在大廳按「MI 任務」。
+   - 這時排程是輔助校正，Python 會警告「場景和排程不符」，這個 run 會標記為無效：這是預期的，用來確認判斷有效。
+3. 跑 2–3 個 trial 後按 ESC，在暫停選單按回大廳（Python 會記錄這個 run 結束）。
+4. 請截圖：Cue、MI（藍色充電）、成功、失敗各一張，以及 Python 終端機上 `CUE / START / CUT / RESULT / END` 的訊息。
+5. 測完把 `real_time_data/sub99` 刪掉，免得和正式資料混在一起。
+
+## 5. Commit
+
+`biased-feedback` 分支上，commit 這些檔案：
+
+- `unity_noVR/Assets/Scenes/MI_Task.unity`、`MI_Task.unity.meta`
+- `unity_noVR/Assets/Scenes/Lobby.unity`
+- `unity_noVR/ProjectSettings/EditorBuildSettings.asset`
