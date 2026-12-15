@@ -66,13 +66,19 @@
    `Song Select UI` ▸ `Canvas` ▸ `Image` ▸ `Horizontal` ▸ `infoR` ▸ `Song` ▸ `Content` ▸ `Back` ▸ `Elements` ▸ `Start`。
    大廳裡還有好幾個也叫 `Start` 的物件，最穩的找法：選 `Song Select UI`，在 SongSelectMenu 元件的
    `Start Button` 欄位單擊欄位裡的值，Hierarchy 會標出正確的按鈕。選它後按 Ctrl + D 複製一個。
-3. 把新按鈕的文字改成「MI 任務」，移到不會擋到其他按鈕的位置。
+3. 新按鈕會出現在 `Start` 正下方（`Elements` 有 Vertical Layout Group，會自動排位置，不用移動）。
+   把它改名為 `MI Task`，文字（子物件 `Text (TMP)`）改成「MI 任務」，並把 Font Asset 換成
+   `Assets/Fonts/chinese/I`：原本的 Roboto-Light SDF 沒有中文字，「任務」會變成方框。
 4. 新按鈕 Inspector 的 `Button > On Click ()`：
    - 刪掉複製過來的事件（如果有）。
-   - 按 `+`，把掛著 `SongSelectMenu` 的物件拖進欄位，函式選 `SongSelectMenu > StartTask ()`。
+   - 按 `+`，從 **Hierarchy** 把啟用中的 `Song Select UI`（有 `Song Select Menu (Script)` 的那個；另一個同名的是停用的）
+     拖進欄位，函式選 `SongSelectMenu > StartTask ()`。不要從 Project 視窗拖 `SongSelectMenu.cs`：
+     那樣選單裡只有 MonoScript，找不到 StartTask。
    - 注意：原本的開始按鈕是在程式裡用 `AddListener(StartGame)` 綁定的，複製出來的按鈕不會自動帶這個綁定，
      所以只要在 On Click 加 `StartTask` 就好。
-5. 停用顯示 Adaptive / Static 的物件（`SongSelectMenu` 的 `condition_text` 欄位指向的那個，以及切換它的按鈕 / Toggle）。
+5. 停用顯示 Adaptive / Static 的物件：`Song Select UI` ▸ `Canvas` ▸ `Condition`（文字在它底下的 `Text (TMP)`，
+   也就是 `condition_text` 欄位指向的那個），以及切換它的按鈕 `Song Select UI` ▸ `Canvas` ▸ `ChangeCondition`。
+   在 Inspector 取消名稱左邊的勾勾即可。
    受試者看不到組別名稱（盲化）；組別由 Python 的 `--group` 決定。
 6. 存檔。
 
