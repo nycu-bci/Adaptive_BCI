@@ -172,6 +172,17 @@ def test_sham_vote_always_gives_the_planned_outcome():
     assert n_ok == {LEFT: 18, RIGHT: 18}
 
 
+# ---------------- Unity vote replica ----------------
+def test_python_vote_matches_unity_brainvote_float32():
+    """tests/data/unity_vote_cases.txt: random histories voted by Unity's BrainVote.cs compiled with mono
+    (float32 like Unity; generator: BrainVote.IsLeft on 1,500 histories of 2..100 predictions). Python must agree on all."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "unity_vote_cases.txt")
+    cases = [line.split() for line in open(path, encoding="utf-8")]
+    assert len(cases) == 1500
+    bad = [h for h, v in cases if ts.unity_vote([int(c) for c in h]) != int(v)]
+    assert not bad, f"{len(bad)} mismatches"
+
+
 # ---------------- raw-vote scoring / failures ----------------
 def test_score_block_raw_for_live_ignores_unity_result():
     logs = {"A": [(10.0 + 0.025 * i, 1, 0.9, 0, True) for i in range(120)],   # A raw = left, sent = right (flipped)

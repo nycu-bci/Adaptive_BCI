@@ -36,6 +36,11 @@ public class SceneLoaderManager : MonoBehaviour
         //StartCoroutine(LoadScene(Config.Stage[(int)Stage.MI], 1));
         StartCoroutine(LoadScene(Config.Stage[(int)Stage.MI], 1, "MI_v2"));
     }
+    // biased-feedback experiment: MI task scene. Python gets "Task" (it decides phase, model and feedback), then MI_Task loads
+    public void LoadTaskStage()
+    {
+        StartCoroutine(LoadScene(Config.task_stage, 1, Config.task_scene));
+    }
     /*public void LoadBeatSaberStage()
     {
         StartCoroutine(LoadScene(Config.Stage[(int)Stage.BEATSABER], 1));

@@ -10,6 +10,8 @@ Per-trial scoring of the A/B predictors from Unity's real result.
 import csv
 import os
 import time
+
+import numpy as np
 import main.Utils.config as config
 import main.Utils.global_value as global_value
 
@@ -23,18 +25,23 @@ def snapshot_logs():
 
 
 def unity_vote(preds):
-    """preds: 0/1 predictions, oldest first. Returns 0/1, or None if fewer than 2 predictions."""
+    """preds: 0/1 predictions, oldest first. Returns 0/1, or None if fewer than 2 predictions.
+    Same arithmetic as Unity (BrainVote.cs / AutoSaber): float32 weights Mathf.Lerp(1, 5, i / (n - 1)), float32 running
+    total, RoundToInt (half to even) of each left-hand weight, left if count1 >= total / 2."""
     preds = preds[-HISTORY_LENGTH:]
     n = len(preds)
     if n < 2:
         return None
-    total, count1 = 0.0, 0
+    f32 = np.float32
+    total, count1 = f32(0.0), 0
+    denom = f32(n - 1)
     for i, p in enumerate(preds):
-        weight = 1.0 + 4.0 * i / (n - 1)
-        total += weight
+        tt = min(max(f32(i) / denom, f32(0.0)), f32(1.0))
+        weight = f32(1.0) + f32(4.0) * tt
+        total = f32(total + weight)
         if p == 1:
-            count1 += round(weight)  # C# Mathf.RoundToInt also rounds half to even
-    return 1 if count1 >= total / 2.0 else 0
+            count1 += int(round(float(weight)))  # C# Mathf.RoundToInt also rounds half to even
+    return 1 if f32(count1) >= total / f32(2.0) else 0
 
 
 def window_vote(entries):
