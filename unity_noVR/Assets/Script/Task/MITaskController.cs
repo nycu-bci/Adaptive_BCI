@@ -14,9 +14,10 @@ using UnityEngine.UI;
 // Only the centre stimulus is drawn here; the scene's own background stays visible (no full-screen panel).
 // All shapes are solid (no outlines) and the triangles touch the bar. The look follows the sabers: white, blue,
 // green and red shapes glow (soft halo in their own colour); the grey triangles do not. Colours follow the
-// role, not the side (left and right look the same). One trial:
-//   -> CUE     : white triangle on the cued side of the bar for cueDuration (bar + triangle = white arrow)
-//   -> START   : grey triangles on both sides (MI go signal) for miDuration; the side the weighted vote
+// role, not the side (left and right look the same). The white bar and two dark grey triangles are always on.
+// One trial:
+//   -> CUE     : the cued side's triangle turns white for cueDuration (bar + triangle = white arrow)
+//   -> START   : the cue turns grey again (MI go signal) for miDuration; the side the weighted vote
 //                currently leads fills with chargeColor from the bar outwards, fill = |leftShare - 0.5| * 2
 //                (empty at 50 / 50, full when all predictions are on that side; nothing shows right / wrong)
 //   -> vote    : BrainVote.IsLeft on the last 100 predictions (same rule as AutoSaber) -> CUT / WRONG_CUT
@@ -24,7 +25,7 @@ using UnityEngine.UI;
 //                green = success, red = fail (on a fail the filled triangle points where the decoder went);
 //                bar + triangle read as one arrow; the other side stays grey (resultShowOtherSide = false
 //                hides it)
-//   -> END     : bar only for a random restMin..restMax
+//   -> END     : bar + grey triangles for a random restMin..restMax
 // Markers to Python (Unity clock, unix seconds):
 //   Trial N CUE: t LABEL: x | Trial N START: t LABEL: x MODE: Task | Trial N CUT|WRONG_CUT: t | Trial N RESULT: t OK: 0/1
 //   Trial N END: t LABEL: x ; once per run: TASK_ORDER: seed=S 0,1,...
@@ -42,7 +43,7 @@ public class MITaskController : MonoBehaviour
     public int maxSameInRow = 3;
 
     [Header("Timing (seconds)")]
-    public float startDelay = 3f;      // cross only before the first trial
+    public float startDelay = 3f;      // bar + grey triangles before the first trial
     public float cueDuration = 1f;
     public float miDuration = 4f;      // START -> vote; keep at 4 (Python trains on START + 0..4 s)
     public float resultDuration = 1f;
@@ -54,7 +55,7 @@ public class MITaskController : MonoBehaviour
     [Header("Look")]
     public Color barColor = Color.white;                             // solid fixation bar
     public Color cueColor = Color.white;                             // cue triangle
-    public Color idleColor = new Color(0.40f, 0.40f, 0.40f, 1f);    // empty triangles during MI / result
+    public Color idleColor = new Color(0.25f, 0.25f, 0.25f, 1f);    // triangles when not cue / charge / result
     public Color chargeColor = new Color(0.00f, 0.75f, 1.00f, 1f);  // saber blue charging fill during MI
     public Color successColor = new Color(0.25f, 0.62f, 0.30f, 1f);  // relative luminance ~0.52
     public Color failColor = new Color(1.00f, 0.35f, 0.35f, 1f);     // relative luminance ~0.49
@@ -151,10 +152,10 @@ public class MITaskController : MonoBehaviour
         int side = previewLeft ? 1 : 0;
         switch (previewScreen)
         {
-            case PreviewScreen.Rest: ShowOnly(false, false, idleColor, false); break;
-            case PreviewScreen.Cue: ShowOnly(previewLeft, !previewLeft, cueColor, true); break;
+            case PreviewScreen.Rest: ShowIdle(-1); break;
+            case PreviewScreen.Cue: ShowIdle(side); break;
             case PreviewScreen.MI:
-                ShowOnly(true, true, idleColor, false);
+                ShowIdle(-1);
                 SetCharge(previewLeft ? 0.5f + previewCharge / 2f : 0.5f - previewCharge / 2f);
                 break;
             case PreviewScreen.Success: ShowResult(side, successColor); break;
@@ -227,19 +228,20 @@ public class MITaskController : MonoBehaviour
     IEnumerator RunTask()
     {
         Send($"TASK_ORDER: seed={seed} " + string.Join(",", order));
+        ShowIdle(-1);
         yield return new WaitForSeconds(startDelay);
         for (int trial = 0; trial < order.Count; trial++)
         {
             while (paused) yield return null;
             int label = order[trial];
 
-            // cue: white triangle on the cued side only
-            ShowOnly(label == 1, label == 0, cueColor, true);
+            // cue: the cued side's triangle turns white (label 0 = right = index 0, 1 = left = index 1)
+            ShowIdle(label);
             Send($"Trial {trial} CUE: {Now()} LABEL: {label}");
             yield return new WaitForSeconds(cueDuration);
 
-            // MI: grey triangles on both sides, charging fill on the leading side
-            ShowOnly(true, true, idleColor, false);
+            // MI: cue back to grey, charging fill on the leading side
+            ShowIdle(-1);
             Send($"Trial {trial} START: {Now()} LABEL: {label} MODE: Task");
             float miStart = Time.realtimeSinceStartup;
             arrowTimer = arrowUpdateInterval;
@@ -257,8 +259,8 @@ public class MITaskController : MonoBehaviour
             Send($"Trial {trial} RESULT: {resultTs} OK: {(ok ? 1 : 0)}");
             yield return new WaitForSeconds(Mathf.Max(0f, resultDuration - 0.05f));
 
-            // rest: bar only
-            ShowOnly(false, false, idleColor, false);
+            // rest: bar + grey triangles
+            ShowIdle(-1);
             Send($"Trial {trial} END: {Now()} LABEL: {label}");
             yield return new WaitForSeconds(Mathf.Lerp(restMin, restMax, (float)rng.NextDouble()));
         }
@@ -303,12 +305,15 @@ public class MITaskController : MonoBehaviour
         fillHalo[i].fillAmount = fill >= 1f ? 1f : (glowRadius + fill * w) / (w + 2f * glowRadius);
     }
 
-    // triangles in one colour on the requested sides (glowing white cue, or plain grey), no fill, white bar
-    void ShowOnly(bool showLeft, bool showRight, Color c, bool glowing)
+    // both triangles grey, except side `cue` (0 = right, 1 = left) in glowing white; -1 = no cue. No fill,
+    // white bar.
+    void ShowIdle(int cue)
     {
-        Paint(triBase[1], baseHalo[1], showLeft, c, glowing);
-        Paint(triBase[0], baseHalo[0], showRight, c, glowing);
-        for (int i = 0; i < 2; i++) Paint(triFill[i], fillHalo[i], false, chargeColor, true);
+        for (int i = 0; i < 2; i++)
+        {
+            Paint(triBase[i], baseHalo[i], true, i == cue ? cueColor : idleColor, i == cue);
+            Paint(triFill[i], fillHalo[i], false, chargeColor, true);
+        }
         Paint(bar, barHalo, true, barColor, true);
     }
 
