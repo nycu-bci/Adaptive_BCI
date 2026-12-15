@@ -111,7 +111,7 @@ FINETUNE_ACC_THRESHOLD = float(adapt_cfg.get("finetune_acc_threshold", 0.75))  #
 VOTE_OFFSET_S = float(adapt_cfg.get("vote_offset_s", 4.25))  # START 到 Unity 投票的秒數 (run 第一個 trial 用，之後用實測值)
 SWAP_GUARD_S = float(adapt_cfg.get("swap_guard_s", 1.5))  # 投票前多久開始不換新權重
 SWITCH_STREAK = max(1, int(adapt_cfg.get("switch_streak", 2)))  # --live_model auto：另一個模型連續幾個 block 的 trial accuracy 嚴格較高才切換
-FINETUNE_GATE_CHOICES = ("sprt", "block")
+FINETUNE_GATE_CHOICES = ("sprt", "block", "fixed")
 
 
 def parse_finetune_gates(value):
@@ -130,16 +130,41 @@ def parse_finetune_gates(value):
 
 FINETUNE_GATES = parse_finetune_gates(adapt_cfg.get("finetune_gate", "block"))
 # "sprt"：至少一個模型用每個 trial 的 Wald SPRT (每個 trial 都處理)；"block"：兩個都用舊的每 4 trial gate (舊路徑)
-FINETUNE_GATE = "sprt" if "sprt" in FINETUNE_GATES.values() else "block"
+# "fixed"：偏誤回饋實驗，偏誤 run 每 experiment.update_interval 個 trial 一定更新，不看正確率 (由 main/experiment.py 排程)
+if "sprt" in FINETUNE_GATES.values():
+    FINETUNE_GATE = "sprt"
+elif set(FINETUNE_GATES.values()) == {"fixed"}:
+    FINETUNE_GATE = "fixed"
+else:
+    FINETUNE_GATE = "block"
 
 
 def gate_of(name):
     """模型 name 實際用的 gate；FINETUNE_GATE 是 "block" 時一律 block (舊路徑)"""
+    if FINETUNE_GATE == "fixed":
+        return "fixed"
     return FINETUNE_GATES.get(name, "sprt") if FINETUNE_GATE == "sprt" else "block"
 SPRT_P0 = float(adapt_cfg.get("sprt_p0", 0.65))  # SPRT H0 (差) 的正確率
 SPRT_P1 = float(adapt_cfg.get("sprt_p1", 0.85))  # SPRT H1 (夠好) 的正確率
 SPRT_ALPHA = float(adapt_cfg.get("sprt_alpha", 0.05))  # 差的模型被判「好」(該微調卻沒微調) 的機率
 SPRT_BETA = float(adapt_cfg.get("sprt_beta", 0.2))  # 好的模型被判「差」(不需要卻微調) 的機率
+
+# --- 8b. 偏誤回饋實驗 (main/experiment.py、main/Utils/session_plan.py、main/EEG/offline_calibration.py) ---
+_exp_cfg = JSON_CONFIG.get("experiment", {})
+EXPERIMENT = {
+    "runs": dict({"assisted": 2, "standard": 2, "bias": 4, "washout": 2}, **_exp_cfg.get("runs", {})),
+    "update_interval": int(_exp_cfg.get("update_interval", 8)),  # 偏誤 run 每幾個 trial 更新一次
+    "flip_step": int(_exp_cfg.get("flip_step", 3)),  # 被壓制手的判決每次加 flip_step，滿 flip_den 就改一個 (3/10 = 30%)
+    "flip_den": int(_exp_cfg.get("flip_den", 10)),
+    "sham_trials_per_hand": int(_exp_cfg.get("sham_trials_per_hand", 24)),
+    "sham_successes": int(_exp_cfg.get("sham_successes", 18)),  # 輔助校正每手 24 個 trial 中 18 個成功
+    "sham_send_num": int(_exp_cfg.get("sham_send_num", 8)),  # 假回饋送出的 0/1：預定那一手 8 / 10
+    "sham_send_den": int(_exp_cfg.get("sham_send_den", 10)),
+    "m0_skip_trials": int(_exp_cfg.get("m0_skip_trials", 4)),  # M0 不用第 1 個輔助校正 run 的前 4 個 trial
+    "m1_include_assisted": bool(_exp_cfg.get("m1_include_assisted", False)),  # M1 預設只用標準校正
+}
+EXPERIMENT_OFFLINE = dict({"lr": 1e-3, "batch_size": 32, "max_epochs": 30, "patience": 5, "val_fraction": 0.2, "seed": 42},
+                          **_exp_cfg.get("offline", {}))
 
 # --- 9. 檔案目錄設定 (跨平台標準寫法) ---
 __REALTIME_BASE_FILE = os.path.join(BASE_FILE, "real_time_data")
@@ -224,6 +249,7 @@ class GameSTATE(Enum):
     MI = "MI"
     LOBBY = "Lobby"
     TRAIN = "Training"
+    TASK = "Task"  # 偏誤回饋實驗的 MI 任務場景 (MI_Task)，Unity 大廳 StartTask() 送出
 
 
 class MIClass(Enum):

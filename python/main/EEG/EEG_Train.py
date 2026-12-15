@@ -365,6 +365,12 @@ class EEGFineTunePipeline:
                 self._decide_live(sprt["switch_scores"])
             gates = sprt["gates"]
         failures = self._failures_per_model(train_data, per_trial)
+        if global_value.experiment is not None:  # 偏誤回饋實驗：失敗判定來自原始判決，存回 .pt 供重開 Python 時重建 replay buffer
+            from main.experiment import save_failures
+            try:
+                save_failures(latest_data_path, failures)
+            except Exception as e:
+                print(f"{config.TAGS.WARNING.value} failures 寫回 {latest_data_path} 失敗: {e}")
 
         failed = []
         trained = {}
@@ -403,8 +409,11 @@ class EEGFineTunePipeline:
         return gates
 
     @staticmethod
-    def _failures_per_model(train_data, per_trial):
-        """live 的模型沿用資料裡的 failure (Unity 的結果)；另一個模型的 failure = 它的 Unity 式投票是錯的"""
+    def _failures_per_model(train_data, per_trial, raw_for_all=None):
+        """live 的模型沿用資料裡的 failure (Unity 的結果)；另一個模型的 failure = 它的 Unity 式投票是錯的。
+        偏誤回饋實驗 (raw_for_all)：Unity 的結果來自改過 label 的值，所以兩個模型都用自己原始判決的投票"""
+        if raw_for_all is None:
+            raw_for_all = global_value.experiment is not None
         ids = train_data.get('trial_ids')
         stored = np.asarray(train_data['failures'])
         out = {"A": stored, "B": stored}
@@ -414,7 +423,11 @@ class EEGFineTunePipeline:
             arr = stored.copy()
             for row, idx in enumerate(np.asarray(ids)):
                 info = per_trial.get(int(idx))
-                if info is not None and info['live'] != name:
+                if info is None:
+                    continue
+                if info['live'] != name:  # 舊規則 (不變)
+                    arr[row] = (info[name] is False)
+                elif raw_for_all and info[name] is not None:
                     arr[row] = (info[name] is False)
             out[name] = arr
         return out
