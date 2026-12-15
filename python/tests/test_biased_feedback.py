@@ -1047,8 +1047,11 @@ def test_offline_m0_m1_training_files_skip_and_chain():
 
     env = TempSession()
     saved = dict(config.EXPERIMENT_OFFLINE)
+    saved_exp = dict(config.EXPERIMENT)
     try:
         config.EXPERIMENT_OFFLINE.update(max_epochs=3, patience=2)
+        # pin the settings this test checks (config.json may differ)
+        config.EXPERIMENT.update(m0_skip_trials=4, m1_include_assisted=False)
         make_ckpt(os.path.join(env.main_dir, "cA_000.pth"))
         for n, phase, seed in (
             (1, "assisted", 1),
@@ -1102,6 +1105,8 @@ def test_offline_m0_m1_training_files_skip_and_chain():
     finally:
         config.EXPERIMENT_OFFLINE.clear()
         config.EXPERIMENT_OFFLINE.update(saved)
+        config.EXPERIMENT.clear()
+        config.EXPERIMENT.update(saved_exp)
         env.close()
 
 
