@@ -2,6 +2,103 @@
 
 Dated change log for the A/B online system. Newest first. Links point to the changed file or function; line numbers are as of 2026-10-18 and may drift with later edits.
 
+## 2026-12-01 (analysis: SPRT accuracy figure; explainer on SPRT-era sessions)
+
+- [online_performance.py](../python/analysis/online_performance.py) `p3_sprt_accuracy.png` (`fig_sprt_accuracy`, `run_accuracy`, `sprt_scores`, `score_segments`, `sprt_steps`, `sprt_stretches`, `fire_points`). Each run has two panels.
+  - **Top panel:**
+    - Both models' run accuracy, meaning all scored trials since the run start. The live model is solid and the background model dashed.
+    - A fixed grey area below `finetune_acc_threshold`, where the block rule can finetune.
+    - ■ at the block model's 4-trial block ends.
+    - × for the SPRT model's finetunes and ● for "good". They are placed at the decision, not at the save, because a save can include trials that ended after the decision.
+  - **Strip below:**
+    - The SPRT model's score, read from the online score column of `sprt_trials.csv`.
+    - Fixed regions for finetune (≤ −1.56) and good (≥ +2.77).
+    - Online, the score also goes back to 0 when a finetune is applied. That can be a trial or two after the decision when trials are scored in a batch. The logged score is therefore read rather than recomputed.
+    - Only counted trials are drawn. The line is split wherever the score was reset (`score_segments`), and each segment starts from 0. Stale trials (voted by the old weights while the new ones loaded, not counted online) and unscored trials are left as gaps.
+    - Trials scored in the same batch right after a finetune decision are also drawn as gaps. Online they are logged as counted, but the reset when the new weights load discards them, so they are effectively stale. In sub06 these are ses2 run3 trial 9 and ses3 run2 trials 5 and 41.
+  - One figure per session: `p3_sprt_accuracy_ses{N}.png`.
+  - No subtitle and no per-run text. Each accuracy line has its final value labelled at its last point (`end_label_y` pushes close labels apart).
+- [wald_sprt_explainer.py](../python/analysis/wald_sprt_explainer.py) now works on SPRT-era sessions:
+  - Only `run<N>` folders are read.
+  - The replay starts with the first trial's live model.
+  - Trials are regrouped into fixed 4-trial blocks when `ab_blocks.csv` has a `trigger` column.
+
+## 2026-12-01 (online: model B shuffle seed 43 -> 42)
+
+- [EEG_Train.py](../python/main/EEG/EEG_Train.py) `_ModelSlot("B", "cB_", 42)`: A and B now use the same finetune DataLoader shuffle seed, so the only designed difference between them is the finetune gate. The training is still not identical, because dropout draws from the shared global RNG while A and B train in parallel threads.
+- Sessions recorded before this used B = 43. [retrain_common.py](../python/analysis/finetune_eval/retrain_common.py) `GEN_SEED` keeps 43 so it can reproduce those sessions.
+
+## 2026-11-30 (analysis: `online_performance.py`)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_online_performance.py` 9/9.
+
+- **New** [`online_performance.py`](../python/analysis/online_performance.py) `--subject 06 --sessions 2,3`. For each session it reports:
+  1. accuracy per run and model, with a paired exact McNemar test on the same trials;
+  2. firing times, plus where the other gate would have fired on the same trials. For the block model this is the SPRT replayed; the online shadow SPRT is also listed, but it resets at every real finetune and so undercounts. For the SPRT model it is the block rule replayed.
+  3. accuracy in the 8 trials before each finetune vs the first 8 on the new weights;
+  4. cost: finetune count, finetune seconds and stale trials;
+  5. accuracy per run across the sessions;
+  6. ERD, mu and beta, per class: channel × time maps and topomaps, a bad-channel flag and the most extreme channels.
+- Scoring follows the online rule: Unity's CUT / WRONG_CUT for the live model, the replayed vote for the background model. Label 1 = left hand, 0 = right hand (`NoteLogTrigger.cs`).
+- Results are saved to `python/analysis/results/online_performance/` (gitignored).
+- **Saliency (section 7, `--no_saliency` to skip):** SmoothGrad for the true class, on the starting checkpoint and each model's last checkpoint of the session.
+  - Input: the same 1 s windows for every model, every 100 ms from START + 1 s to the vote, preprocessed as online (`cut_compare/common.py`).
+  - Output: topomaps (both hands / left / right, change vs the start), the saliency spectrum, region and band shares, and the top channels.
+  - Each model's window accuracy is also reported. For the final checkpoints it is in-sample, because they were trained on these trials.
+  - Tests: `test_online_performance.py` 12/12.
+- **ERD baseline now `median` by default** (`--erd_baseline median|prestart`). This is the method from `else/neuro_analysis/erd_topomap_analysis.py`.
+  - Baseline: per run and channel, the median over trials of the whole-trial power, 0–4 s after START, task included. Task window: 1.0–3.5 s.
+  - The baseline contains the task, so ERD is compressed (a real 50% drop shows as about −27%). It's also biased upwards. The left − right difference is the reliable part.
+- **Saliency topomap:** the final − start columns are removed.
+- **Firing timeline:** one square per trial, as scored online, instead of rolling accuracy. One row per model; finetunes above the row, the other gate's would-be fires below. Tests 13/13.
+- **Time-frequency figure** `tfr_ses{N}.png`, one per session:
+  - C3 / Cz / C4, 4–40 Hz; Morlet wavelets (cycles = f/2, at least 3), CAR;
+  - rows: left hand / right hand / left − right;
+  - same baseline method and trial rejection as the ERD.
+- **Captions:** the baseline description is removed from the channel × time and topomap figures; it stays in `summary.txt`.
+- **Time-frequency figure is now Welch PSD, with no ERD / baseline.**
+  - 1 s windows every 100 ms; Welch with 0.5 s segments (2 Hz bins); CAR; trials averaged.
+  - Shown in dB for each hand, plus a left − right row in dB.
+- **ERD channel × time:** the smoothing / colour caption is removed.
+- **Saliency topomap:** white→red (`Reds`), values in % (each channel's share of the model's total |gradient|; each map sums to 100%). Tests 14/14.
+- **Whole-session spectrogram** `spectrogram_ses{N}.png`:
+  - C3 / Cz / C4 over each session's full recording, run after run;
+  - Welch PSD, 2 s windows every 1 s, 1 s segments (1 Hz bins), CAR, in dB;
+  - lobby / setup time removed: each run is cropped to its first START .. last END, runs side by side, white lines at run boundaries.
+  - Tests 15/15.
+- **Trial-locked PSD:** the left − right row also uses viridis.
+- **Firing timeline:** the hollow "other gate would fire" triangles are removed; they're still in `summary.txt` and `fires.csv`.
+
+## 2026-11-30 (online: a separate finetune gate for each model)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` 44/44, `test_sprt_gate.py` 8/8, `test_run_config.py` 8/8, `test_session_log.py` 2/2. `test_f2.py` 9/10: `test_real_buffer_walk_matches_the_f1b_stream_at_fired_blocks` fails the same way without this change (offline F2 analysis, `cut_compare/common.py` `start_index`); not investigated yet.
+
+- **Why:** to compare the gates within one session, on the same trials. A and B start from the same weights (`cB_000.pth` = `cA_000.pth` since 2026-11-30; the old 32-channel random B is kept as `checkpoint_main/SCCNet_32_random.pth`) and differ only in their gate.
+- **Config:** `online_adaptation.finetune_gate` accepts `{"A": "sprt", "B": "block"}` as well as `"sprt"` / `"block"` ([`config.py`](../python/main/Utils/config.py) `parse_finetune_gates`, `gate_of`). An invalid value stops startup with an error. `FINETUNE_GATE` is `"sprt"` if any model uses SPRT, so the hooks in `game_state.py` and `UnityMarkerReader.py` are unchanged; both `"block"` = the old path.
+- **Block model under the trial-by-trial path** ([`sprt_finetune.py`](../python/main/EEG/sprt_finetune.py) `_block_gates`): decided at each 4-trial block end with the old rule, on the full block (mid-block saves for the other model don't shorten it). Run counts reset per run.
+- **Shadow SPRT:** the block model's SPRT still runs; decisions are logged as `shadow_finetune` / `shadow_good` and not acted on.
+- **Block snapshots:** each 4-trial block's scores are now taken at its own last trial. Before, a tick that covered trials of the next block (loop blocked by a finetune) added them to the closing block's switching scores.
+- **Logs:** `sprt_trials.csv` gains `gate`; `ab_blocks.csv` gains `gate_A`, `gate_B` (both appended, readers use column names).
+- **Git:** `checkpoint_main/cB_000.pth` is tracked, so a clone gets the same B.
+
+## 2026-11-30 (online: per-session settings record `run_config.json`)
+
+Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_run_config.py` 8/8, `test_session_log.py` 2/2, `test_sprt_gate.py` 8/8, `test_parallel_finetune.py` 39/39.
+
+- **Why:** before this, the command-line options and `config.json` were not saved with the data. `--live_model A` vs `auto`, `--start_from`, the git commit and every non-SPRT setting could not be recovered from a session folder.
+- **New** [`run_config.py`](../python/main/Utils/run_config.py), called once at startup by `record_run_config` in [`main_start.py`](../python/main_start.py) (inside the session log, so its lines are logged). Writes `sub{S}/ses{N}/run_config.json`:
+  - the command-line options and the loaded `config.json`;
+  - the git commit and `dirty` (tracked files only);
+  - the start time, the first run number and the A/B start checkpoints.
+- **Restart in the same session folder:**
+  - same options, config and commit: the file is overwritten;
+  - otherwise the old file is kept as `run_config_<old start time>.json` and a WARNING lists the changed keys and the run the new settings start from.
+- **sub06/ses1** (recorded 2026-11-29, before this change): a reconstructed `run_config.json`, marked `"reconstructed": true`, with an `unknown` list:
+  - `live_model` A or auto;
+  - `start_from` base or session;
+  - `dirty`;
+  - non-SPRT config values assumed from the current file.
+
 ## 2026-11-17 (online: SPRT parameters 0.65 / 0.85)
 
 Tests: `C:\Users\aiden\anaconda3\envs\VRBCIenv\python.exe python/tests/test_parallel_finetune.py` 39/39, `test_sprt_gate.py` 8/8.
