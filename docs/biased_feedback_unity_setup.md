@@ -39,6 +39,7 @@
      `Fill` 會跟著三角形，不用動。光暈會自動跟著形狀重算。
    - 顏色、光暈、時間都改 `MITaskController` 的欄位。物件自己的顏色和勾選狀態會被程式覆蓋，所以不要在物件上改顏色。
      `Glow` 底下的光暈是程式產生的，不會存進場景，Hierarchy 也看不到，不要在 `Glow` 底下放東西。
+   - `MITaskCanvas` 的 Canvas `Sort Order` 是 -1：畫在暫停選單（0）和淡入淡出畫布（1）下面，ESC 暫停時選單不會被直條蓋住。
    - 再按一次「建立畫面物件」會刪掉舊的 `MITaskCanvas` 重建，位置和大小回到預設值（可以 Ctrl + Z 復原）。
    - 沒有畫面物件就按 Play：Console 會出現紅字提醒，任務不會開始。
    - 編輯模式預覽：不用按 Play，Game 視窗就會顯示 `Preview Screen` 選的畫面（Rest / Cue / MI / Success / Fail），
