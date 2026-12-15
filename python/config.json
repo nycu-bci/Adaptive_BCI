@@ -49,7 +49,7 @@
     "finetune_acc_threshold": 0.75,
     "vote_offset_s": 4.25,
     "swap_guard_s": 1.5,
-    "finetune_gate": "sprt",
+    "finetune_gate": {"A": "sprt", "B": "block"},
     "sprt_p0": 0.65,
     "sprt_p1": 0.85,
     "sprt_alpha": 0.05,
