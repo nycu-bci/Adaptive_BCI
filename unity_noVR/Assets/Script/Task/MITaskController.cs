@@ -9,7 +9,8 @@ using UnityEngine.UI;
 // MI task scene of the biased-feedback experiment (standard calibration, bias and washout runs all use it;
 // Python decides which phase a run is, which model is live and whether labels are flipped).
 //
-// Screen (Aden's sketch 2026-12-15): a vertical bar in the centre is the fixation point and is always on.
+// Screen (Aden's sketch 2026-12-15): a solid white vertical bar in the centre is the fixation point and is
+// always on (it replaces the white fixation cross).
 // Only the centre stimulus is drawn here; the scene's own background stays visible (no full-screen panel).
 // One trial:
 //   -> CUE     : outlined triangle on the cued side of the bar for cueDuration
@@ -17,7 +18,7 @@ using UnityEngine.UI;
 //                currently leads fills with chargeColor from the bar outwards, fill = |leftShare - 0.5| * 2
 //                (empty at 50 / 50, full when all predictions are on that side; nothing shows right / wrong)
 //   -> vote    : BrainVote.IsLeft on the last 100 predictions (same rule as AutoSaber) -> CUT / WRONG_CUT
-//   -> RESULT  : for resultDuration the DECODED side's triangle and the bar are filled with the same colour:
+//   -> RESULT  : for resultDuration the DECODED side's triangle and the bar turn the same colour:
 //                green = success, red = fail (on a fail the filled triangle points where the decoder went);
 //                the other side keeps its empty outline (resultShowBothOutlines = false hides it)
 //   -> END     : bar only for a random restMin..restMax
@@ -44,7 +45,8 @@ public class MITaskController : MonoBehaviour
     public bool autoReturnToLobby = true;
 
     [Header("Look")]
-    public Color outlineColor = new Color(0.9f, 0.9f, 0.9f, 1f);   // bar and triangle outlines (cue = outline only)
+    public Color barColor = Color.white;                             // solid fixation bar
+    public Color outlineColor = Color.white;                         // triangle outlines (cue = outline only)
     public Color chargeColor = new Color(0.00f, 0.62f, 0.90f, 1f);  // blue charging fill during MI
     public Color successColor = new Color(0.25f, 0.62f, 0.30f, 1f);  // relative luminance ~0.52
     public Color failColor = new Color(1.00f, 0.35f, 0.35f, 1f);     // relative luminance ~0.49
@@ -58,7 +60,7 @@ public class MITaskController : MonoBehaviour
 
     private TCP_Client tcp;
     private GameManager gm;
-    private Image barFill;
+    private Image bar;
     private Image[] triOutline = new Image[2], triFill = new Image[2];  // index 0 = right, 1 = left (= label coding)
     private TextMeshProUGUI infoText;
     private bool paused = false;
@@ -199,13 +201,13 @@ public class MITaskController : MonoBehaviour
     }
 
     // ---------------- screen ----------------
-    // outlines only (fills empty, bar empty) on the requested sides
+    // outlines only (fills empty, bar white) on the requested sides
     void ShowOnly(bool showLeft, bool showRight)
     {
         triOutline[1].enabled = showLeft;
         triOutline[0].enabled = showRight;
         triFill[0].enabled = triFill[1].enabled = false;
-        barFill.enabled = false;
+        bar.color = barColor;
     }
 
     // leftShare: weighted share of left-hand predictions (0..1). Only the leading side fills, from the bar outwards,
@@ -232,8 +234,7 @@ public class MITaskController : MonoBehaviour
             triFill[i].color = c;
             triFill[i].fillAmount = 1f;
         }
-        barFill.color = c;
-        barFill.enabled = true;
+        bar.color = c;
     }
 
     void BuildScreen()
@@ -254,16 +255,9 @@ public class MITaskController : MonoBehaviour
         Sprite triFilled = TriangleSprite(texW, texH, -1f);
         Sprite triStroke = TriangleSprite(texW, texH, strokePx);
 
-        // bar: fill inset (shown only on the result screen) + four outline edges, hollow so the scene shows through
-        Vector2 inner = barSize - 2f * outlineWidth * Vector2.one;
-        barFill = NewImage("BarFill", canvasObj.transform, null, successColor);
-        barFill.rectTransform.sizeDelta = inner;
-        barFill.enabled = false;
-        float ex = barSize.x / 2f - outlineWidth / 2f, ey = barSize.y / 2f - outlineWidth / 2f;
-        NewEdge("BarTop", canvasObj.transform, new Vector2(0f, ey), new Vector2(barSize.x, outlineWidth));
-        NewEdge("BarBottom", canvasObj.transform, new Vector2(0f, -ey), new Vector2(barSize.x, outlineWidth));
-        NewEdge("BarLeft", canvasObj.transform, new Vector2(-ex, 0f), new Vector2(outlineWidth, barSize.y));
-        NewEdge("BarRight", canvasObj.transform, new Vector2(ex, 0f), new Vector2(outlineWidth, barSize.y));
+        // bar: one solid rectangle, white as fixation, green / red on the result screen
+        bar = NewImage("Bar", canvasObj.transform, null, barColor);
+        bar.rectTransform.sizeDelta = barSize;
 
         // triangles: sprite points right (+x) with its base on the left; the left one is mirrored, so for both
         // sides the base faces the bar and a Horizontal fill from Left grows from the bar towards the tip
@@ -300,13 +294,6 @@ public class MITaskController : MonoBehaviour
         infoText.rectTransform.anchoredPosition = new Vector2(0f, -200f);
         infoText.rectTransform.sizeDelta = new Vector2(800f, 100f);
         infoText.enabled = false;
-    }
-
-    void NewEdge(string name, Transform parent, Vector2 pos, Vector2 size)
-    {
-        Image e = NewImage(name, parent, null, outlineColor);
-        e.rectTransform.anchoredPosition = pos;
-        e.rectTransform.sizeDelta = size;
     }
 
     static Image NewImage(string name, Transform parent, Sprite sprite, Color color)

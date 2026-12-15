@@ -10,8 +10,11 @@ everything; Unity only shows the screen and sends markers:
   - what A sends to Unity: real prediction / label flip (bias) / sham
     (assisted calibration)
   - when to update: bias runs only, every experiment.update_interval
-    trials, no accuracy gate
-  - M0 / M1 offline training when the assisted / standard phase ends
+    trials, no accuracy gate; a bias run starts from the end checkpoint
+    of the last counted bias run (updates of a redone / crashed run are
+    dropped)
+  - M0 / M1 offline training when the assisted / standard phase ends,
+    again when the runs they were trained on no longer count
 Files per run: run_info.json (phase, scene, valid, status, checkpoints,
 flip ratio, checks) and trials.csv.
 """
@@ -90,11 +93,28 @@ class Experiment:
         return model_path(self.session_dir, name)
 
     def chain_checkpoint(self, prefix):
+        """Newest checkpoint file of a chain (cA_ / cB_), None if none."""
         d = config.getSessionCheckpointDir()
         top = highest_version(d, prefix)
         return (
             None if top is None else os.path.join(d, f"{prefix}{top:03d}.pth")
         )
+
+    def bias_start(self, name):
+        """Checkpoint model A / B starts the next bias run from.
+
+        The end checkpoint of the last counted bias run, so the updates of
+        a redone or crashed run are dropped. None before the first bias
+        run (start from M1).
+        """
+        done = session_plan.runs_of_phase(self.session_dir, "bias")
+        if not done:
+            return None
+        end = done[-1][2].get(f"end_checkpoint_{name}")
+        if end:
+            return end
+        # run_info.json written before end checkpoints were recorded
+        return self.chain_checkpoint(f"c{name}_")
 
     # ---------- progress ----------
     def n_completed(self):
@@ -124,12 +144,22 @@ class Experiment:
             f"已完成 {done} 個 run；下一個：{PHASE_ZH[phase]} {k}"
             + (f" / {n}" if n else ""),
         ]
+        include = self.cfg["m1_include_assisted"]
         for name in ("m0", "m1"):
             path = self.model_file(name)
-            lines.append(
-                f"{name.upper()}: {path if os.path.exists(path) else '尚未訓練'}"
-            )
+            if not os.path.exists(path):
+                state = "尚未訓練"
+            elif self._model_current(name, include):
+                state = path
+            else:
+                state = f"{path}（訓練用的 run 已變動，到時會重新訓練）"
+            lines.append(f"{name.upper()}: {state}")
         return lines
+
+    def _model_current(self, name, include_assisted):
+        from main.EEG.offline_calibration import is_up_to_date
+
+        return is_up_to_date(self.session_dir, name, include_assisted)
 
     def startup(self, redo_last=False):
         if redo_last:
@@ -156,23 +186,52 @@ class Experiment:
 
     # ---------- lobby: models for the next run ----------
     def ensure_models(self):
-        """Train M0 / M1 if the finished phases need them and they are missing.
+        """Train the M0 / M1 the finished phases need.
 
-        Returns True when every needed model exists.
+        A model is trained when it is missing, or again when the runs it
+        was trained on are not the counted ones any more (--redo_last of
+        a phase's last run); the old file is kept as
+        {name}_stale_{time}.pth. A new M0 makes M1 out of date too,
+        because M1 starts from M0. Returns True when every needed model
+        exists.
         """
-        from main.EEG.offline_calibration import train_phase_model
+        from main.EEG.offline_calibration import (
+            archive_model,
+            train_phase_model,
+        )
 
         ok = True
+        include = self.cfg["m1_include_assisted"]
+        retrained = False
         for name in self.plan.models_needed(self.n_completed()):
-            if os.path.exists(self.model_file(name)):
+            exists = os.path.exists(self.model_file(name))
+            if exists and not retrained and self._model_current(name, include):
                 continue
             phase_done = "assisted" if name == "m0" else "standard"
-            self.log(
-                f"{TAG_INFO} {PHASE_ZH[phase_done]}結束，"
-                f"開始離線訓練 {name.upper()}（請等訓練完成再開始下一個 run）"
-            )
             try:
-                train_phase_model(self.session_dir, name, log=self.log)
+                if exists:
+                    old = archive_model(self.session_dir, name)
+                    reason = (
+                        "M0 重新訓練了"
+                        if retrained
+                        else "訓練用的 run 和目前算數的 run 不同"
+                    )
+                    self.log(
+                        f"{TAG_WARN} {name.upper()} 過期（{reason}），"
+                        f"舊模型改名為 {os.path.basename(old)}"
+                    )
+                self.log(
+                    f"{TAG_INFO} {PHASE_ZH[phase_done]}結束，"
+                    f"開始離線訓練 {name.upper()}"
+                    "（請等訓練完成再開始下一個 run）"
+                )
+                train_phase_model(
+                    self.session_dir,
+                    name,
+                    include_assisted=include,
+                    log=self.log,
+                )
+                retrained = True
             except Exception as e:
                 traceback.print_exc()
                 self.log(
@@ -229,8 +288,8 @@ class Experiment:
             self.base_checkpoint,
             self.model_file("m0"),
             self.model_file("m1"),
-            adaptive_chain=self.chain_checkpoint("cA_"),
-            static_chain=self.chain_checkpoint("cB_"),
+            adaptive_chain=self.bias_start("A"),
+            static_chain=self.bias_start("B"),
         )
 
     # ---------- a run ----------
@@ -508,6 +567,8 @@ class Experiment:
             status="completed",
             finished=time.strftime("%Y-%m-%d %H:%M:%S"),
             n_updates=sum(1 for x in self.swaps if x is not None),
+            end_checkpoint_A=global_value.A_CHECKPOINT,
+            end_checkpoint_B=global_value.B_CHECKPOINT,
             flip_summary=flip,
             checks=checks,
         )

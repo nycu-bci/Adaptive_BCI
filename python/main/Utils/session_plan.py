@@ -16,6 +16,11 @@ returned to the lobby), valid is true (right scene for its phase) and
 redo is not set. A run that never returned to the lobby (Python crashed
 or was closed) stays "started" and does not count, so the same phase is
 repeated. --redo_last marks the last counted run redo=true.
+
+Models follow the counted runs: M0 / M1 are retrained when the runs they
+were trained on are no longer the counted ones, and a bias run starts
+from the end checkpoint of the last counted bias run, so a redone or
+crashed run leaves no trace in the models.
 """
 
 import json
@@ -219,6 +224,24 @@ def runs_of_phase(session_dir, phase):
         (n, d, i)
         for n, d, i in completed_runs(session_dir)
         if i.get("phase") == phase
+    ]
+
+
+def model_phases(name, include_assisted=False):
+    """Phases whose counted runs train M0 / M1."""
+    if name == "m0":
+        return ["assisted"]
+    if name == "m1":
+        return ["assisted", "standard"] if include_assisted else ["standard"]
+    raise ValueError("name must be m0 or m1")
+
+
+def model_runs(session_dir, name, include_assisted=False):
+    """Run numbers M0 / M1 would be trained on now, in training order."""
+    return [
+        n
+        for phase in model_phases(name, include_assisted)
+        for n, _, _ in runs_of_phase(session_dir, phase)
     ]
 
 

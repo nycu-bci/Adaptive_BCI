@@ -18,7 +18,9 @@ validation loss is kept (early stopping). Plain cross-entropy, no failure
 weighting.
 
 Output: sub{S}/ses{N}/models/m0.pth (or m1.pth) plus m0.json with the
-validation accuracy per hand, the data used and the training time.
+validation accuracy per hand, the data used and the training time. When
+the counted runs change (--redo_last), the experiment renames the old
+model to {name}_stale_{time}.pth and trains it again.
 
 Manual use (e.g. pilot comparison of M1 with / without assisted data):
   python -m main.EEG.offline_calibration --subject 01 --session 1 \\
@@ -59,6 +61,51 @@ def models_dir(session_dir):
 
 def model_path(session_dir, name):
     return os.path.join(session_dir, MODELS_DIRNAME, f"{name}.pth")
+
+
+def _meta_path(path):
+    return os.path.splitext(path)[0] + ".json"
+
+
+def trained_runs(session_dir, name):
+    """Run numbers the saved model was trained on (None if unknown)."""
+    try:
+        with open(
+            _meta_path(model_path(session_dir, name)), encoding="utf-8"
+        ) as f:
+            return [u["run"] for u in json.load(f)["data_runs"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def is_up_to_date(session_dir, name, include_assisted=False):
+    """True when the saved model was trained on the runs that count now.
+
+    False after --redo_last of a run it was trained on, or when its
+    .json (data_runs) is missing.
+    """
+    return os.path.exists(
+        model_path(session_dir, name)
+    ) and trained_runs(session_dir, name) == session_plan.model_runs(
+        session_dir, name, include_assisted
+    )
+
+
+def archive_model(session_dir, name):
+    """Rename an out-of-date model and its .json; return the new .pth path.
+
+    The old files are kept as {name}_stale_{time}.pth / .json.
+    """
+    old = model_path(session_dir, name)
+    stamp = f"{name}_stale_{time.strftime('%Y%m%d-%H%M%S')}"
+    new, k = model_path(session_dir, stamp), 1
+    while os.path.exists(new):  # never replace an archived model
+        k += 1
+        new = model_path(session_dir, f"{stamp}_{k}")
+    os.replace(old, new)
+    if os.path.exists(_meta_path(old)):
+        os.replace(_meta_path(old), _meta_path(new))
+    return new
 
 
 def load_run_trials(run_dir):
@@ -313,9 +360,7 @@ def train_offline(
         ),
         "history": history,
     }
-    with open(
-        os.path.splitext(out_path)[0] + ".json", "w", encoding="utf-8"
-    ) as f:
+    with open(_meta_path(out_path), "w", encoding="utf-8") as f:
         json.dump(metrics, f, ensure_ascii=False, indent=2)
     va_txt = ""
     if final is not None:
@@ -341,23 +386,18 @@ def train_phase_model(
     Raises when the data or the start model is missing.
     """
     exp = config.EXPERIMENT
-    assisted_skip = ("assisted", int(exp["m0_skip_trials"]))
+    if include_assisted is None:
+        include_assisted = exp["m1_include_assisted"]
+    phases = session_plan.model_phases(name, include_assisted)
+    skip = None
+    if "assisted" in phases:
+        skip = ("assisted", int(exp["m0_skip_trials"]))
     if name == "m0":
         start = os.path.join(
             config.EEG_CHECKPOINT_MAIN_BASE_FILE, "cA_000.pth"
         )
-        phases, skip = ["assisted"], assisted_skip
-    elif name == "m1":
-        start = model_path(session_dir, "m0")
-        include = include_assisted
-        if include is None:
-            include = exp["m1_include_assisted"]
-        if include:
-            phases, skip = ["assisted", "standard"], assisted_skip
-        else:
-            phases, skip = ["standard"], None
     else:
-        raise ValueError("name must be m0 or m1")
+        start = model_path(session_dir, "m0")
     if not os.path.exists(start):
         raise FileNotFoundError(f"start model not found: {start}")
     x, y, used = gather(session_dir, phases, skip)
@@ -377,7 +417,7 @@ def train_phase_model(
     models_dir(session_dir)
     metrics = train_offline(start, x, y, out, log=log)
     metrics["data_runs"] = used
-    with open(os.path.splitext(out)[0] + ".json", "w", encoding="utf-8") as f:
+    with open(_meta_path(out), "w", encoding="utf-8") as f:
         json.dump(metrics, f, ensure_ascii=False, indent=2)
     return metrics
 

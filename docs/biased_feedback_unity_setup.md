@@ -18,13 +18,18 @@
    - `TCP`（TCP_Client）
    - `auto_saber`（TimeLogger 啟動時需要 AutoSaber.instance；沒有方塊時光劍不會揮）
    - `UnDestroyData`、`Manager`、`Player` / 相機
-   - 如果畫面上看得到光劍、而你不想讓受試者看到，只停用光劍的「模型子物件」（MeshRenderer 那一層），
-     不要停用掛著 AutoSaber 腳本的物件本身。
+   - 隱藏光劍：在 Hierarchy 展開 `auto_saber` ▸ `SaberL`，點選 `LeftSaber`，
+     在 Inspector 最上方取消名稱左邊的勾勾；`SaberR` ▸ `RightSaber` 做同樣的事。
+     刀身 mesh 和拖尾都在這兩個物件底下，沒有腳本直接引用它們。
+     不要停用 `auto_saber`、`SaberL`、`SaberR`：AutoSaber 的 Saber L / Saber R
+     欄位指向 `SaberL` / `SaberR`，程式會移動它們。按 Play 確認看不到光劍、Console 沒有紅字。
 6. GameManager 的 `Now Stage` 不用改。
 7. `GameObject > Create Empty`，命名為 `MITask`，在 Inspector 按 `Add Component`，加入 `MITaskController`。
    - 預設值就是實驗設定：每手 24 個 trial、同手最多連續 3 次、cue 1 s、MI 4 s、結果 1 s、休息 2–3 s。
+   - `Auto Return To Lobby` 保持勾選：最後一個 trial 後顯示「Done」，3 秒（`End Delay`）後自動回 Lobby。
    - 畫面元素（中央直條、兩側三角形、藍色充電、綠 / 紅結果）都由腳本在執行時產生，場景裡不用放任何 UI。
-   - 背景就是場景原本的樣子；只畫中間的直條和三角形。
+   - 背景就是場景原本的樣子；只畫中間的直條和三角形。中央直條是實心白色（取代原本的白色十字），
+     結果畫面時整條變綠或紅。顏色可在 `Bar Color` / `Outline Color` 調整。
    - `Result Show Both Outlines` 預設勾選：結果畫面兩側外框都在，解碼出來那一側填滿。
      取消勾選就只顯示解碼那一側（和草圖一樣）。
 8. 存檔（Ctrl + S）。

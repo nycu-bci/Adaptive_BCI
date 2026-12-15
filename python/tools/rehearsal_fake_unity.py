@@ -18,10 +18,13 @@ checkpoints, M0 / M1) and prints a report.
 Scenario (default): the full daily schedule from the rehearsal config, plus
   - one deliberately wrong scene (task scene when an assisted run is due):
     must be invalid and repeated,
-  - Python killed in the middle of the first bias run and restarted: the
-    interrupted run must be repeated and the replay buffer rebuilt from
-    disk,
-  - a --redo_last restart after the washout run.
+  - Python killed in the first bias run after its first update and
+    restarted: the interrupted run must be repeated from M1 (its update
+    dropped) and the replay buffer rebuilt from disk,
+  - a --redo_last restart after the last standard run: M1 must be
+    retrained on the repeated run (old M1 kept as m1_stale_*),
+  - a --redo_last restart after the last bias run: the repeated run must
+    start from where the previous counted bias run ended.
 
 Usage (from the python folder; ~15-25 min with the default short trials):
   python tools/rehearsal_fake_unity.py --group adaptive --bias left
@@ -301,7 +304,51 @@ def read_csv(path):
         return list(csv.DictReader(f))
 
 
-def report(session_dir, group, bias, n_trials, interval, runs_cfg, events):
+def same_path(a, b):
+    return bool(a and b) and os.path.normcase(
+        os.path.abspath(a)
+    ) == os.path.normcase(os.path.abspath(b))
+
+
+def check_model_chain(session_dir, group):
+    """Problems with the checkpoints the counted runs started / ended at.
+
+    Bias runs: the updated model starts at M1, then where the previous
+    counted bias run ended (redone / crashed runs leave no trace); the
+    frozen one is M1. Washout: both M1.
+    """
+    from main.Utils import session_plan as sp
+
+    problems = []
+    m1 = os.path.join(session_dir, "models", "m1.pth")
+    upd = "A" if group == "adaptive" else "B"
+    frozen = "B" if upd == "A" else "A"
+    start = m1
+    for n, _, info in sp.runs_of_phase(session_dir, "bias"):
+        if not same_path(info.get(f"checkpoint_{upd}"), start):
+            problems.append(
+                f"run{n}: bias run started {upd} at "
+                f"{info.get(f'checkpoint_{upd}')}, expected {start}"
+            )
+        if not same_path(info.get(f"checkpoint_{frozen}"), m1):
+            problems.append(f"run{n}: frozen {frozen} is not M1")
+        start = info.get(f"end_checkpoint_{upd}")
+    for n, _, info in sp.runs_of_phase(session_dir, "washout"):
+        if not all(same_path(info.get(f"checkpoint_{x}"), m1) for x in "AB"):
+            problems.append(f"run{n}: washout run does not use M1")
+    return problems
+
+
+def report(
+    session_dir,
+    group,
+    bias,
+    n_trials,
+    interval,
+    runs_cfg,
+    events,
+    include_assisted=False,
+):
     from main.Utils import session_plan as sp
 
     problems, lines = [], []
@@ -402,6 +449,13 @@ def report(session_dir, group, bias, n_trials, interval, runs_cfg, events):
             problems.append(f"{name}.json missing")
             continue
         m = json.load(open(meta, encoding="utf-8"))
+        trained = [u["run"] for u in m["data_runs"]]
+        counted = sp.model_runs(session_dir, name, include_assisted)
+        if trained != counted:
+            problems.append(
+                f"{name.upper()} trained on runs {trained}, "
+                f"counted runs are {counted}"
+            )
         va = m.get("val_after") or {}
         lines.append(
             f"{name.upper()}: "
@@ -412,6 +466,16 @@ def report(session_dir, group, bias, n_trials, interval, runs_cfg, events):
             f"R {va.get('acc_right')}) {m['seconds']}s "
             f"best epoch {m['best_epoch']}"
         )
+    problems += check_model_chain(session_dir, group)
+    stale = [
+        f
+        for f in os.listdir(os.path.join(session_dir, "models"))
+        if f.startswith("m1_stale_") and f.endswith(".pth")
+    ]
+    if any("standard" in e and "--redo_last" in e for e in events):
+        if not stale:
+            problems.append("M1 was not retrained after the standard redo")
+        lines.append(f"stale models kept: {sorted(stale)}")
     done = sp.completed_runs(session_dir)
     phases = [i["phase"] for _, _, i in done]
     expect = [p for p in sp.PHASES for _ in range(runs_cfg[p])]
@@ -521,7 +585,8 @@ def main():
         return py, unity
 
     py, unity = start_python()
-    wrong_done = crash_done = redo_done = a.no_faults
+    wrong_done = crash_done = a.no_faults
+    redo_left = set() if a.no_faults else {"standard", "bias"}
     try:
         while True:
             done = len(sp.completed_runs(session_dir))
@@ -539,11 +604,14 @@ def main():
                 play_task_run(unity, person, 4, rng, t)
             elif not crash_done and phase == "bias" and k == 1:
                 crash_done = True
-                print("== bias run 1: kill Python after 5 trials")
+                stop = min(interval + 2, a.trials - 1)
+                print(f"== bias run 1: kill Python after {stop} trials")
                 events.append(
-                    "Python killed after 5 trials of bias run 1, restarted"
+                    f"Python killed after {stop} trials (1 update) of bias "
+                    "run 1, restarted"
                 )
-                play_task_run(unity, person, a.trials, rng, t, stop_after=5)
+                play_task_run(unity, person, a.trials, rng, t, stop_after=stop)
+                py.wait_for("校正微調完成", 600)  # the update was saved
                 py.kill()
                 unity.close()
                 py, unity = start_python()
@@ -557,12 +625,12 @@ def main():
             # back in the lobby (M0 / M1 trained if due)
             py.wait_for("歡迎來到遊戲大廳", 900)
             time.sleep(2)
-            if not redo_done and phase == "washout" and k == n:
-                redo_done = True
-                print("== restart with --redo_last and redo the washout run")
+            if phase in redo_left and k == n:
+                redo_left.discard(phase)
+                print(f"== restart with --redo_last and redo the {phase} run")
                 events.append(
-                    "restart with --redo_last after the last washout run, "
-                    "washout repeated"
+                    f"restart with --redo_last after the last {phase} run, "
+                    f"{phase} repeated"
                 )
                 py.stop()
                 unity.close()
@@ -574,7 +642,14 @@ def main():
         person.stop.set()
 
     lines, problems = report(
-        session_dir, a.group, a.bias, a.trials, interval, runs_cfg, events
+        session_dir,
+        a.group,
+        a.bias,
+        a.trials,
+        interval,
+        runs_cfg,
+        events,
+        include_assisted=cfg["experiment"]["m1_include_assisted"],
     )
     print("\n".join(lines))
     with open(log_path, encoding="utf-8") as f:

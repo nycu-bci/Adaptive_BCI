@@ -3,9 +3,9 @@ Tests for the biased-feedback experiment.
 
 No Unity / EEG device needed; uses temp folders. Covers the label flip
 counter, sham feedback, raw-vote failures, daily schedule / progress /
---redo_last, wrong scene, fixed update schedule, model assignment,
-CUE / RESULT markers, trials.csv / run_info.json and offline M0 / M1
-training.
+--redo_last (M0 / M1 retrained, bias updates rolled back), wrong scene,
+fixed update schedule, model assignment, CUE / RESULT markers,
+trials.csv / run_info.json and offline M0 / M1 training.
 
 用法（或 pytest 這個檔案）：
   C:\\Users\\aiden\\anaconda3\\envs\\VRBCIenv\\python.exe \\
@@ -383,6 +383,28 @@ def test_progress_counts_completed_valid_runs_and_redo_last():
         shutil.rmtree(d)
 
 
+def test_model_runs_follow_the_counted_runs():
+    d = tempfile.mkdtemp()
+    try:
+        for n, phase in enumerate(
+            ("assisted", "assisted", "standard", "standard"), start=1
+        ):
+            write_run(d, n, phase=phase, status="completed", valid=True)
+        assert sp.model_runs(d, "m0") == [1, 2]
+        assert sp.model_runs(d, "m1") == [3, 4]
+        assert sp.model_runs(d, "m1", include_assisted=True) == [1, 2, 3, 4]
+        sp.mark_redo_last(d)
+        write_run(d, 5, phase="standard", status="completed", valid=True)
+        assert sp.model_runs(d, "m1") == [3, 5]
+        try:
+            sp.model_phases("m2")
+            raise AssertionError("m2 must be rejected")
+        except ValueError:
+            pass
+    finally:
+        shutil.rmtree(d)
+
+
 def test_other_session_checks():
     d = tempfile.mkdtemp()
     try:
@@ -486,10 +508,53 @@ def make_experiment(env, group="adaptive", bias="left", runs=None):
     return exp
 
 
+def write_fake_model(exp, name):
+    """Save base weights as M0 / M1, trained on the runs counted now."""
+    path = exp.model_file(name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    shutil.copyfile(exp.base_checkpoint, path)
+    runs = sp.model_runs(
+        exp.session_dir, name, exp.cfg["m1_include_assisted"]
+    )
+    with open(path[:-4] + ".json", "w", encoding="utf-8") as f:
+        json.dump({"data_runs": [{"run": n} for n in runs]}, f)
+
+
 def fake_models(exp):
-    os.makedirs(os.path.dirname(exp.model_file("m0")), exist_ok=True)
     for name in ("m0", "m1"):
-        shutil.copyfile(exp.base_checkpoint, exp.model_file(name))
+        write_fake_model(exp, name)
+
+
+class FakeTrainer:
+    """Stands in for offline_calibration.train_phase_model."""
+
+    def __init__(self, exp):
+        from main.EEG import offline_calibration as oc
+
+        self.exp, self.oc, self.calls = exp, oc, []
+        self.saved = oc.train_phase_model
+        oc.train_phase_model = self
+
+    def __call__(self, session_dir, name, include_assisted=None, log=print):
+        assert include_assisted == self.exp.cfg["m1_include_assisted"]
+        self.calls.append(name)
+        write_fake_model(self.exp, name)
+
+    def close(self):
+        self.oc.train_phase_model = self.saved
+
+
+def finish_fake_run(exp, run, scene, updated_to=None):
+    """Play an empty run; updated_to = checkpoint the update left."""
+    gv.runCount = run
+    exp.prepare_lobby()
+    exp.buffer_ready = True  # buffer prefill tested separately
+    exp.begin_run(scene, fake_game())
+    if updated_to:
+        name = exp.run["update"]
+        shutil.copyfile(exp.base_checkpoint, updated_to)
+        setattr(gv, f"{name}_CHECKPOINT", updated_to)
+    return exp.finish_run()
 
 
 def play_trials(exp, n, label_of, t0, ok_of=None, reader=None):
@@ -565,7 +630,7 @@ def test_full_day_flow_feedback_models_updates_and_files():
             gv.run_start_time = 0.0
             for log in gv.prediction_logs.values():
                 log.clear()
-            if phase == "standard":  # M0 / M1 "trained" at phase ends
+            if phase != "assisted":  # M0 / M1 "trained" at phase ends
                 fake_models(exp)
             exp.prepare_lobby()
             if phase == "bias":
@@ -575,8 +640,8 @@ def test_full_day_flow_feedback_models_updates_and_files():
                 assert gv.B_CHECKPOINT == (
                     exp.model_file("m1")
                     if run == 3
-                    else exp.chain_checkpoint("cB_")
-                )
+                    else os.path.join(env.ckpt_dir(), "cB_003.pth")
+                )  # B goes on from where bias run 1 ended
             exp.buffer_ready = True  # buffer prefill tested separately
             exp.begin_run(scene, fake_game())
             info = sp.read_run_info(env.run_dir())
@@ -595,10 +660,9 @@ def test_full_day_flow_feedback_models_updates_and_files():
             for _ in updates:
                 exp.record_swap(t0 + 10 * run)  # pretend the swaps happened
             if phase == "bias":  # the updated B checkpoint of this run
-                shutil.copyfile(
-                    exp.base_checkpoint,
-                    os.path.join(env.ckpt_dir(), f"cB_{run:03d}.pth"),
-                )
+                updated = os.path.join(env.ckpt_dir(), f"cB_{run:03d}.pth")
+                shutil.copyfile(exp.base_checkpoint, updated)
+                gv.B_CHECKPOINT = updated
             play_trials(exp, 48, lambda i: i % 2, t0 + 1000 * run)
             done = exp.finish_run()
             assert (
@@ -622,6 +686,8 @@ def test_full_day_flow_feedback_models_updates_and_files():
                     for r in rows
                 )
             if phase == "bias":
+                assert done["end_checkpoint_B"] == updated
+                assert done["end_checkpoint_A"] == exp.model_file("m1")
                 assert done["flip_summary"]["suppressed"] == LEFT
                 assert (
                     done["flip_summary"]["n_flipped"]
@@ -669,6 +735,99 @@ def test_restart_resumes_and_redo_last_repeats_the_phase():
         )
     finally:
         env.close()
+
+
+def test_redo_of_a_calibration_run_retrains_m0_and_m1():
+    from main.experiment import Experiment
+
+    env = TempSession()
+    exp = make_experiment(env)  # 1 assisted, 1 standard, 2 bias
+    trainer = FakeTrainer(exp)
+    try:
+        finish_fake_run(exp, 1, "beatsaber")
+        finish_fake_run(exp, 2, "task")
+        exp.prepare_lobby()
+        assert trainer.calls == ["m0", "m1"] and not exp.blocked
+        # restart with --redo_last: the standard run 2 does not count
+        exp = Experiment(
+            "99", "1", "adaptive", "left", exp_cfg=exp.cfg, log=silent
+        )
+        trainer.exp = exp
+        exp.startup(redo_last=True)
+        assert any("重新訓練" in line for line in exp.summary_lines())
+        finish_fake_run(exp, 3, "task")  # standard again
+        exp.prepare_lobby()
+        assert trainer.calls == ["m0", "m1", "m1"]
+        assert sp.model_runs(exp.session_dir, "m1") == [3]
+        assert json.load(open(exp.model_file("m1")[:-4] + ".json"))[
+            "data_runs"
+        ] == [{"run": 3}]
+        models = os.listdir(os.path.dirname(exp.model_file("m1")))
+        stale = [m for m in models if m.startswith("m1_stale_")]
+        assert sorted(os.path.splitext(m)[1] for m in stale) == [
+            ".json",
+            ".pth",
+        ]
+        assert gv.A_CHECKPOINT == exp.model_file("m1")  # bias run 1 next
+        # a new M0 makes M1 out of date even when its runs still match
+        with open(exp.model_file("m0")[:-4] + ".json", "w") as f:
+            json.dump({"data_runs": [{"run": 99}]}, f)
+        exp.prepare_lobby()
+        assert trainer.calls[-2:] == ["m0", "m1"]
+        exp.prepare_lobby()  # all up to date now
+        assert len(trainer.calls) == 5
+    finally:
+        trainer.close()
+        env.close()
+
+
+def test_redone_or_crashed_bias_run_leaves_no_model_updates():
+    from main.experiment import Experiment
+
+    for group, name in (("adaptive", "A"), ("static", "B")):
+        env = TempSession()
+        exp = make_experiment(env, group=group)
+        trainer = FakeTrainer(exp)
+
+        def ckpt(k):
+            return os.path.join(env.ckpt_dir(), f"c{name}_{k:03d}.pth")
+
+        def again(redo=False):
+            new = Experiment(
+                "99", "1", group, "left", exp_cfg=exp.cfg, log=silent
+            )
+            trainer.exp = new
+            new.startup(redo_last=redo)
+            return new
+
+        try:
+            finish_fake_run(exp, 1, "beatsaber")
+            finish_fake_run(exp, 2, "task")
+            done = finish_fake_run(exp, 3, "task", updated_to=ckpt(1))
+            assert done["phase"] == "bias" and done["update"] == name
+            assert done[f"end_checkpoint_{name}"] == ckpt(1)
+            # bias run 2 updates to 2, then Python crashes
+            gv.runCount = 4
+            exp.prepare_lobby()
+            assert getattr(gv, f"{name}_CHECKPOINT") == ckpt(1)
+            exp.begin_run("task", fake_game())
+            shutil.copyfile(exp.base_checkpoint, ckpt(2))
+            exp = again()
+            exp.prepare_lobby()
+            assert exp.next_phase()[:2] == ("bias", 2)
+            assert getattr(gv, f"{name}_CHECKPOINT") == ckpt(1)
+            # the repeated run updates to 3 and is then redone
+            finish_fake_run(exp, 5, "task", updated_to=ckpt(3))
+            exp = again(redo=True)
+            exp.prepare_lobby()
+            assert exp.next_phase()[:2] == ("bias", 2)
+            assert getattr(gv, f"{name}_CHECKPOINT") == ckpt(1)
+            other = "B" if name == "A" else "A"
+            assert getattr(gv, f"{other}_CHECKPOINT") == exp.model_file("m1")
+            assert trainer.calls == ["m0", "m1"]
+        finally:
+            trainer.close()
+            env.close()
 
 
 def test_prefill_buffers_with_standard_runs_and_saved_failures():
