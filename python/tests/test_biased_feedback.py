@@ -1042,6 +1042,37 @@ def synthetic_run(d, n_trials, seed, shift=0):
     )
 
 
+def test_unity_lost_warning_names_the_open_run():
+    import time as _time
+    from main.Utils.TCPServer import TCPServer
+
+    env = TempSession()
+    try:
+        exp = make_experiment(env)
+        assert exp.lost_note() is None  # lobby: nothing to add
+        gv.runCount = 1
+        exp.prepare_lobby()
+        exp.buffer_ready = True
+        exp.begin_run("beatsaber", fake_game())
+        note = exp.lost_note()
+        assert "run1" in note and "重做" in note, note
+
+        server, out = TCPServer(), []
+        server.lost_note = exp.lost_note
+        server.ever_connected = True  # Unity was there, now gone
+        server.start_watchdog(
+            check_s=0.02, grace_s=0.05, repeat_s=1.0, log=out.append
+        )
+        _time.sleep(0.2)
+        server.stop_event.set()
+        assert out and "Connection to unity lost" in out[0], out
+        assert note in out[0], out
+        exp.finish_run()
+        assert exp.lost_note() is None
+    finally:
+        env.close()
+
+
 def test_offline_m0_m1_training_files_skip_and_chain():
     from main.EEG import offline_calibration as oc
 

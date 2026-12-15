@@ -7,7 +7,7 @@ _lsl_connected = False
 
 
 def on_lsl_connected():
-    """LSL 連上後呼叫：啟動 Unity 連線 watchdog (每個 process 一次)"""
+    """EEG 來源就緒後呼叫 (LSL 連上，或改用模擬腦波)：啟動 Unity 連線 watchdog (每個 process 一次)"""
     global _lsl_connected
     _lsl_connected = True
     if _server is not None:
@@ -28,6 +28,8 @@ class TCPServer:
         self.thread = None
         self.ever_connected = False
         self.watchdog_thread = None
+        # optional callable -> str or None, appended to the "connection lost" warning (e.g. a run in progress)
+        self.lost_note = None
 
     def start(self):
         global _server
@@ -59,7 +61,8 @@ class TCPServer:
                 if now - no_client_since >= grace_s and (last_warn is None or now - last_warn >= repeat_s):
                     last_warn = now
                     what = "Connection to unity lost" if self.ever_connected else "Waiting for Unity connection"
-                    log(f"⚠️ WARNING: {what}")
+                    note = self.lost_note() if self.ever_connected and self.lost_note else None
+                    log(f"⚠️ WARNING: {what}" + (f" — {note}" if note else ""))
             time.sleep(check_s)
 
     def stop(self):

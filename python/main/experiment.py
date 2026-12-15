@@ -535,6 +535,21 @@ class Experiment:
             w.writerows(rows)
         return path
 
+    def lost_note(self):
+        """Text for the Unity-connection-lost warning while a run is open.
+
+        A run only counts when Unity returns to the lobby; if Unity stays
+        away (Play stopped, crash), the run stays "started" and its phase
+        is repeated.
+        """
+        run = self.run
+        if not run:
+            return None
+        return (
+            f"run{run['run']}（{PHASE_ZH[run['phase']]}）還沒結束。"
+            "如果 Unity 沒有回到大廳，這個 run 不會計入，下次會重做這個階段"
+        )
+
     def finish_run(self):
         """Close the run when Python is back in the lobby.
 

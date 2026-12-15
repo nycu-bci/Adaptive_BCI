@@ -303,6 +303,7 @@ class Game:
         self.unity_reader = UnityTCPReader()  # log use TCP
         # setup the message event and TCP Server
         tcp_server = TCPServer(host=config.TCP_HOST, port=config.TCP_PORT, on_message=self.unity_reader.process_message)
+        tcp_server.lost_note = lambda: global_value.experiment.lost_note() if global_value.experiment else None
         tcp_server.start()
 
         self.unity_reader.setup_tcp_server(tcp_server)

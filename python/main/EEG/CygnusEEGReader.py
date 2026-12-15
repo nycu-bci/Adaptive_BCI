@@ -3,6 +3,7 @@ import time
 import main.Utils.config as config
 import main.Utils.global_value as global_value
 import main.Utils.LSL as LSL
+from main.Utils.TCPServer import on_lsl_connected
 import csv
 import threading
 import numpy as np
@@ -67,6 +68,7 @@ class EEGReader():
                 except RuntimeError as e:
                     print(f"{config.TAGS.WARNING.value} LSL time_correction failed ({e}); using 0.0")
         if self.is_simulated:
+            on_lsl_connected()  # no EEG stream to wait for: start the Unity connection watchdog now
             self.build_csv_file(time.time())
         while not self.read_eeg_stop_event.is_set():
             if self.is_simulated:
