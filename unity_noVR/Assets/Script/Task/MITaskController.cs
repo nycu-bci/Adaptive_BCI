@@ -16,9 +16,10 @@ using UnityEngine.UI;
 // role, not the side (left and right look the same). The white bar and two dark grey triangles are always on.
 // One trial:
 //   -> CUE     : the cued side's triangle turns white for cueDuration (bar + triangle = white arrow)
-//   -> START   : the cue turns grey again (MI go signal) for miDuration; the side the weighted vote
-//                currently leads fills with chargeColor from the bar outwards, fill = |leftShare - 0.5| * 2
-//                (empty at 50 / 50, full when all predictions are on that side; nothing shows right / wrong)
+//   -> START   : the cue turns grey again (MI go signal) for miDuration; the leading side fills with
+//                chargeColor from the bar outwards by BrainVote.ChargeMargin of the predictions received since
+//                START: empty at START, grows as they arrive, then = the vote's weighted lead once the
+//                100-prediction window holds only MI predictions (nothing shows right / wrong)
 //   -> vote    : BrainVote.IsLeft on the last 100 predictions (same rule as AutoSaber) -> CUT / WRONG_CUT
 //   -> RESULT  : for resultDuration the DECODED side's triangle and the bar turn the same colour:
 //                green = success, red = fail (on a fail the filled triangle points where the decoder went);
@@ -109,6 +110,7 @@ public class MITaskController : MonoBehaviour
     private System.Random rng;
     private List<int> order;
     private int seed;
+    private long startCount;  // TCP_Client.receivedCount at START of the current trial
 
     void Start()
     {
@@ -161,7 +163,7 @@ public class MITaskController : MonoBehaviour
         arrowTimer += Time.deltaTime;
         if (arrowTimer < arrowUpdateInterval) return;
         arrowTimer = 0f;
-        SetCharge(BrainVote.LeftShare(History()));
+        SetCharge(BrainVote.ChargeMargin(SinceStart(), Config.PredictionHistoryLength));
     }
 
     void LateUpdate()
@@ -216,7 +218,7 @@ public class MITaskController : MonoBehaviour
             case PreviewScreen.Cue: ShowIdle(side); break;
             case PreviewScreen.MI:
                 ShowIdle(-1);
-                SetCharge(previewLeft ? 0.5f + previewCharge / 2f : 0.5f - previewCharge / 2f);
+                SetCharge(previewLeft ? previewCharge : -previewCharge);
                 break;
             case PreviewScreen.Success: ShowResult(side, successColor); break;
             case PreviewScreen.Fail: ShowResult(side, failColor); break;
@@ -274,6 +276,7 @@ public class MITaskController : MonoBehaviour
             ShowIdle(-1);
             Send($"Trial {trial} START: {Now()} LABEL: {label} MODE: Task");
             float miStart = Time.realtimeSinceStartup;
+            startCount = ReceivedCount();
             arrowTimer = arrowUpdateInterval;
             showArrow = true;
             while (Time.realtimeSinceStartup - miStart < miDuration) yield return null;
@@ -304,6 +307,26 @@ public class MITaskController : MonoBehaviour
     {
         if (tcp == null) return new int[0];
         lock (tcp.valueHistory) { return tcp.valueHistory.ToArray(); }
+    }
+
+    long ReceivedCount()
+    {
+        if (tcp == null) return 0;
+        lock (tcp.valueHistory) { return tcp.receivedCount; }
+    }
+
+    // the predictions received since START (at most the history length), oldest first
+    int[] SinceStart()
+    {
+        if (tcp == null) return new int[0];
+        lock (tcp.valueHistory)
+        {
+            int[] all = tcp.valueHistory.ToArray();
+            int k = (int)Math.Min(tcp.receivedCount - startCount, all.Length);
+            int[] recent = new int[Math.Max(0, k)];
+            Array.Copy(all, all.Length - recent.Length, recent, 0, recent.Length);
+            return recent;
+        }
     }
 
     void Send(string msg)
@@ -350,12 +373,12 @@ public class MITaskController : MonoBehaviour
         Paint(bar, barHalo, true, barColor, true);
     }
 
-    // leftShare: weighted share of left-hand predictions (0..1). Only the leading side fills, from the bar outwards,
-    // by the margin: 50 / 50 -> both empty, all predictions on one side -> full. Ties count as left, as in the vote.
-    void SetCharge(float leftShare)
+    // lead: -1..1, > 0 = left ahead (BrainVote.ChargeMargin). Only the leading side fills, from the bar outwards, by
+    // |lead|: 0 -> both empty, 1 -> full.
+    void SetCharge(float lead)
     {
-        float margin = Mathf.Abs(leftShare - 0.5f) * 2f;
-        int side = leftShare >= 0.5f ? 1 : 0;
+        float margin = Mathf.Abs(lead);
+        int side = lead >= 0f ? 1 : 0;
         for (int i = 0; i < 2; i++)
         {
             Paint(Fill(i), fillHalo[i], i == side && margin > 0.005f, chargeColor, true);

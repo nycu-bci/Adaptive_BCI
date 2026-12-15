@@ -32,7 +32,28 @@ public static class BrainVote
         return count1 >= totalWeight / 2f;
     }
 
-    // 加權後的左手比例 (0..1)，充能箭頭用；沒有判決時回傳 0.5
+    // MI 任務的充能顯示：recent = START 之後收到的判決 (最舊在前，最多 window 個)，放在 window 個位置的最新端，
+    // 較舊的空位不算票。回傳 (左手權重 - 右手權重) / 整個 window 的總權重，-1..1 (正 = 左手領先)。
+    // MI 開始時是 0，隨判決累積長大；收滿 window 個以後就等於投票的領先幅度 2 * LeftShare - 1。
+    public static float ChargeMargin(int[] recent, int window)
+    {
+        if (window < 2 || recent.Length == 0) return 0f;
+        int k = Mathf.Min(recent.Length, window);
+        int first = recent.Length - k;
+        float total = 0f, lead = 0f;
+        for (int i = 0; i < window; i++)
+        {
+            float weight = Mathf.Lerp(MinWeight, MaxWeight, (float)i / (window - 1));
+            total += weight;
+            int j = i - (window - k);  // index in the newest k predictions, < 0 = empty slot
+            if (j < 0) continue;
+            // left weight rounded as in Weigh, so a full window gives exactly 2 * LeftShare - 1
+            lead += recent[first + j] == 1 ? 2f * Mathf.RoundToInt(weight) - weight : -weight;
+        }
+        return Mathf.Clamp(lead / total, -1f, 1f);
+    }
+
+    // 加權後的左手比例 (0..1)；沒有判決時回傳 0.5
     public static float LeftShare(int[] history)
     {
         Weigh(history, out int count1, out float totalWeight);
