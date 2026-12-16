@@ -297,7 +297,7 @@ class EEGFineTunePipeline:
     """線上 Calibration 快速微調 Pipeline（Replay Buffer 增量學習）：A、B 兩個模型平行、各自判斷要不要微調，只有 live 的送給 Unity"""
 
     HEADER = ["block", "n_trials", "correct_A", "correct_B", "streak", "live", "ckpt_A", "ckpt_B", "failed", "mode",
-              "ft_A", "ft_B", "ft_seconds", "swap_time", "trigger", "sprt_A", "sprt_B"]
+              "ft_A", "ft_B", "ft_seconds", "swap_time", "trigger", "sprt_A", "sprt_B", "gate_A", "gate_B"]
 
     def __init__(self, tcp_server=None):
         self.batch_size = config.adaption_batch_size
@@ -311,7 +311,7 @@ class EEGFineTunePipeline:
         self.tcp_server = tcp_server
         self.slots = {
             "A": _ModelSlot("A", "cA_", 42),
-            "B": _ModelSlot("B", "cB_", 43),
+            "B": _ModelSlot("B", "cB_", 42),
         }
         self.streak = 0
         self.block = 0
@@ -365,6 +365,16 @@ class EEGFineTunePipeline:
                 self._decide_live(sprt["switch_scores"])
             gates = sprt["gates"]
         failures = self._failures_per_model(train_data, per_trial)
+        if global_value.experiment is not None:
+            # 偏誤回饋實驗：失敗判定來自原始判決，
+            # 存回 .pt 供重開 Python 時重建 replay buffer
+            from main.experiment import save_failures
+            try:
+                save_failures(latest_data_path, failures)
+            except Exception as e:
+                print(f"{config.TAGS.WARNING.value} failures 寫回 "
+                      f"{latest_data_path} 失敗: {e}")
+
 
         failed = []
         trained = {}
@@ -403,8 +413,11 @@ class EEGFineTunePipeline:
         return gates
 
     @staticmethod
-    def _failures_per_model(train_data, per_trial):
-        """live 的模型沿用資料裡的 failure (Unity 的結果)；另一個模型的 failure = 它的 Unity 式投票是錯的"""
+    def _failures_per_model(train_data, per_trial, raw_for_all=None):
+        """live 的模型沿用資料裡的 failure (Unity 的結果)；另一個模型的 failure = 它的 Unity 式投票是錯的。
+        偏誤回饋實驗 (raw_for_all)：Unity 的結果來自改過 label 的值，所以兩個模型都用自己原始判決的投票"""
+        if raw_for_all is None:
+            raw_for_all = global_value.experiment is not None
         ids = train_data.get('trial_ids')
         stored = np.asarray(train_data['failures'])
         out = {"A": stored, "B": stored}
@@ -414,7 +427,11 @@ class EEGFineTunePipeline:
             arr = stored.copy()
             for row, idx in enumerate(np.asarray(ids)):
                 info = per_trial.get(int(idx))
-                if info is not None and info['live'] != name:
+                if info is None:
+                    continue
+                if info['live'] != name:  # 舊規則 (不變)
+                    arr[row] = (info[name] is False)
+                elif raw_for_all and info[name] is not None:
                     arr[row] = (info[name] is False)
             out[name] = arr
         return out
@@ -446,7 +463,8 @@ class EEGFineTunePipeline:
                "".join(failed), global_value.run_mode,
                int(bool(trained.get("A"))), int(bool(trained.get("B"))), f"{ft_seconds:.2f}", "",
                sprt["trigger"] if sprt else "block",
-               *(f"{sprt_scores[n]:.3f}" if n in sprt_scores else "" for n in ("A", "B"))]
+               *(f"{sprt_scores[n]:.3f}" if n in sprt_scores else "" for n in ("A", "B")),
+               config.gate_of("A"), config.gate_of("B")]
         with open(path, "a", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             if new_file:

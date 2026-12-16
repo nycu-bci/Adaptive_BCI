@@ -133,15 +133,24 @@ class EEGPredictor:  # 調整模型需要改 self.model，和 self.load_fun 方�
 
                         # print(outputs)
                         prediction = int(torch.argmax(outputs).cpu().item())
+                        prob1 = float(torch.softmax(outputs.flatten(), 0)[1])
+                        live = self.live
+                        # 只有 live 的模型經過回饋規則
+                        # (偏誤 run 改 label、輔助校正假回饋)；
+                        # 記錄裡的 prediction 一律是原始判決
+                        sent, changed = None, False
+                        if live:
+                            sent, changed = global_value.feedback.transform(
+                                prediction)
+                        entry = (time.time(), prediction, prob1, sent,
+                                 bool(changed))
                         with global_value.prediction_log_lock:
                             global_value.prediction_logs[self.name].append(
-                                (time.time(), prediction, float(torch.softmax(outputs.flatten(), 0)[1])))
-                        # print(f"Prediction: {prediction}")
-                        # print(f"outputs: {outputs}")
-                        # self.outlet.push_sample([prediction])
+                                entry)
+
                         # 推送到 TCP（只有 live 的模型）
-                        if self.tcp_server and self.live:
-                            self.tcp_server.broadcast(f"{prediction}")
+                        if self.tcp_server and live:
+                            self.tcp_server.broadcast(f"{sent}")
 
                         if config.verbose:  # 每5秒輸出一次統計
                             now = time.perf_counter()

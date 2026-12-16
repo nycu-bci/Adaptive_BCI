@@ -119,6 +119,12 @@ public class SongSelectMenu : MonoBehaviour
             // SceneLoaderManager.instance.LoadBeatSaberStage();
         }
     }
+    // biased-feedback experiment: "MI task" button in the lobby (OnClick -> SongSelectMenu.StartTask).
+    // No song and no Adaptive / Static mode: Python decides the phase, models and feedback of every run.
+    public void StartTask()
+    {
+        SceneLoaderManager.instance.LoadTaskStage();
+    }
     int GetObjectsIdbyName(string names, GameObject p_obj)
     {
         int count = 0;

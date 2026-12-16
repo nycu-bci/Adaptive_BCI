@@ -20,6 +20,7 @@ public class TCP_Client : MonoBehaviour
     // record the 10 (or more in furture) history of lsl (this is for other script to read)
     public Queue<int> valueHistory = new Queue<int>();
     public int historyLength = 10;
+    public long receivedCount = 0;  // predictions received so far (guarded by valueHistory), MI task charge
     // for simulate input
     public bool is_simulated = true;
     private float updateInterval = 0.1f; // LSL or input interval
@@ -255,6 +256,7 @@ public class TCP_Client : MonoBehaviour
         lock (valueHistory)
         {
             valueHistory.Enqueue(value);
+            receivedCount++;
             if (valueHistory.Count > historyLength)
                 valueHistory.Dequeue();
         }

@@ -297,10 +297,15 @@ main loop 每 1 秒檢查一次旗標：
   1. 用自己的 log pointer 讀新結束的 trial，score_block 計分 (live 用 Unity 的 CUT / WRONG_CUT，另一個用重算的投票)
   2. A、B 各一個 SprtGate (python/main/Utils/sprt_gate.py)：對 +ln(p1/p0)，錯 +ln((1-p1)/(1-p0))
        分數 <= ln(beta/(1-alpha)) -> 立刻微調這個模型；分數 >= ln((1-beta)/alpha) -> 夠好，不微調；兩種都歸零繼續
-     每個 trial 寫一行 run{N}/sprt_trials.csv (trial, model, live, correct, step, score, decision, p0, p1, alpha, beta)
+     每個 trial 寫一行 run{N}/sprt_trials.csv (trial, model, live, correct, step, score, decision, p0, p1, alpha, beta, gate)
   3. 有模型要微調、或 4-trial block 結束：存上次存檔之後的 trial，run_calibration (兩個 buffer 都加入；只微調要微調的模型)
-     ab_blocks.csv 多 trigger (sprt = 中途微調，block = block 結束)、sprt_A、sprt_B 欄
+     ab_blocks.csv 多 trigger (sprt = 中途微調，block = block 結束)、sprt_A、sprt_B、gate_A、gate_B 欄
 ```
+- **A、B 用不同 gate**：`"finetune_gate": {"A": "sprt", "B": "block"}` (字串 `"sprt"` / `"block"` = 兩個相同)。
+  - 只要有一個模型用 SPRT 就走上面每個 trial 的路徑；兩個都是 `"block"` 時完全是舊路徑。
+  - `block` 的模型在每個 4-trial block 結束時用舊規則判斷 (本 block 至少錯 1 個，且本 run 累計正確率 < `finetune_acc_threshold`)，用的是完整的 4 個 trial，即使 block 中途因為另一個模型微調而存過檔。
+  - `block` 模型的 SPRT 仍照算、寫進 `sprt_trials.csv`，決定記為 `shadow_finetune` / `shadow_good`，不會執行 (參數檢討用)。
+  - 比較兩種 gate 時：`cA_000` / `cB_000` 要相同 (2026-11-30 起相同，原本的 32 通道隨機 B 備份為 `checkpoint_main/SCCNet_32_random.pth`)、live 固定 (`--live_model A`)，並在受試者之間交換 A/B 的 gate (平衡 live 與背景的計分方式，2026-12-01 前的 session A、B 的 shuffle 種子不同 (42 / 43)，之後兩者都是 42)。
 - 分數在每個 run 開始、以及該模型微調完成後歸零；新權重載入之前投票的 trial 記為 `stale`，不算進新模型。
 - live 模型切換 (`--live_model auto`) 仍然只在 4-trial block 結束時，用這 4 個 trial 的分數判斷。
 - 參數 `sprt_p0` / `sprt_p1` / `sprt_alpha` / `sprt_beta` (預設 0.65 / 0.85 / 0.05 / 0.2)：對 +0.268、錯 −0.847；分數從 0 開始時，2 個 trial 連錯就微調、11 個連對判定夠好；正確率約 76% 時分數不會往任何一邊走。選 76% 是因為 F2 反事實分析：run 正確率低於 0.75 時微調平均 +2.6 pp，0.80 以上約 0 (2026-11-17 之前是 0.5 / 0.75，約 63%，微調太少)。收集資料後要重新檢查 (`docs/known_issues.md` M5)。
@@ -322,6 +327,11 @@ main loop 每 1 秒檢查一次旗標：
 - `python/main/EEG/checkpoint_main/` 保留起始模型 (`cA_000`、`cB_000`、`model.pth`)，Unity 大廳仍列出這裡的模型。
 - 微調後的 `cA_NNN` / `cB_NNN` 存到 `real_time_data/sub{S}/ses{N}/checkpoints/`，第一個檔案是 `001`；編號一律取「現有最大編號 + 1」，最大的永遠是最新的 (刪掉中間的檔案也不會被補回)。
 - `--start_from session|base|subject` (預設 `session`)：`session` = 這個 session 最新的，沒有就用 base；`base` = 永遠從 `cA_000` / `cB_000` 開始；`subject` = 這個受試者編號最大、有 checkpoint 的 session 的最新一個。A、B 分開決定 (例如 `cA_009` 與 `cB_012`)，與 `--live_model`、`--start_model` 無關。**注意**：`subject` 時 A、B 各自往前找，所以可能來自不同 session (例如 A 來自 ses2、B 來自 ses1，A、B 各自 gate 時很正常)；這是預期行為。啟動時 `setup_args` 會印出 A、B 各自的來源資料夾，來自不同資料夾時多印一行 WARNING。
+
+**每個 session 的設定紀錄 (`sub{S}/ses{N}/run_config.json`)**
+- 啟動時寫入：命令列參數、載入的 `config.json` 全文、git commit 與是否有未 commit 的修改 (`dirty`，只看已追蹤的檔案)、啟動時間、第一個 run 編號、A/B 起點 checkpoint ([`run_config.py`](python/main/Utils/run_config.py)，由 `main_start.record_run_config` 呼叫)。
+- 同一個 session 重開 Python：參數、config、git 都相同就直接覆寫；有任何不同就把舊檔改名為 `run_config_<舊的啟動時間>.json` 保留，並在 console / session log 印 WARNING，列出改變的項目與新設定從哪個 run 開始。
+- 這個功能加入前錄的 session 沒有這個檔；sub06/ses1 的是事後依 log 與 csv 重建的 (`"reconstructed": true`，`unknown` 列出無法確認的項目)。
 
 **live 模型選擇 (`--live_model`)**
 - `A` / `B`：固定。

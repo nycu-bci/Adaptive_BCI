@@ -53,7 +53,13 @@ class Env:
         os.makedirs(self.ckpt_dir)
         self.saved = {k: getattr(gv, k) for k in STATE_KEYS}
         self.saved_cfg = (config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir, config.getSessionCheckpointDir)
-        self.saved_gate = (config.FINETUNE_GATE, config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA)
+        self.saved_gate = (config.FINETUNE_GATE, config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA,
+                           config.FINETUNE_GATES, config.FINETUNE_ACC_THRESHOLD)
+        self.saved_interval = config.trial_train_interval
+        # 舊流程的測試用 4-trial block (config.json 的實驗設定是 8)
+        config.trial_train_interval = 4
+        config.FINETUNE_GATES = {"A": "sprt", "B": "sprt"}  # 各模型的 gate；FINETUNE_GATE = "block" 時一律 block
+        config.FINETUNE_ACC_THRESHOLD = 0.75
         config.FINETUNE_GATE = "block"  # 舊測試照舊走 block gate；SPRT 測試自己切換
         config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA = 0.5, 0.75, 0.05, 0.2
         gv.A_CHECKPOINT = os.path.join(self.dir, "cA_000.pth")
@@ -77,7 +83,9 @@ class Env:
         for k, v in self.saved.items():
             setattr(gv, k, v)
         config.EEG_CHECKPOINT_TMP_BASE_FILE, config.getRunDataDir, config.getSessionCheckpointDir = self.saved_cfg
-        config.FINETUNE_GATE, config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA = self.saved_gate
+        (config.FINETUNE_GATE, config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA,
+         config.FINETUNE_GATES, config.FINETUNE_ACC_THRESHOLD) = self.saved_gate
+        config.trial_train_interval = self.saved_interval
 
     def new_block(self, t0, seed, a_ok=(False,) * 4, b_ok=(False,) * 4, reverse=False):
         """
@@ -525,7 +533,11 @@ def test_predictions_csv():
             gv.prediction_logs["B"].append((21.0, 1, 0.6))
         path = ts.dump_predictions(since=15.0)
         assert path == os.path.join(env.dir, "predictions.csv")
-        assert open(path).read().splitlines() == ["model,time,pred,prob1", "A,20.000,1,0.8000", "B,21.000,1,0.6000"]
+        assert open(path).read().splitlines() == [
+            "model,time,pred,prob1,sent,changed",
+            "A,20.000,1,0.8000,,",
+            "B,21.000,1,0.6000,,",
+        ]
     finally:
         env.close()
 
@@ -662,7 +674,7 @@ def test_predictions_csv_written_each_block_and_on_training():
             gv.unity_marker_string_calibration = config.RECEIVE_UNITY_CALIBRATION_START_STR
             state.update(game)
             assert order == ["save", "calib", "dump", "swap"], order
-            assert open(path).read().splitlines()[-1] == "A,10.000,1,0.8000"
+            assert open(path).read().splitlines()[-1] == "A,10.000,1,0.8000,,"
         os.remove(path)                                                  # go_to_training 也要存
         order = []
         game = types.SimpleNamespace(saveDataAsPtFromPointer=lambda: order.append("save"), end_predictors=lambda: order.append("end"),
@@ -907,9 +919,10 @@ def sprt_rows(env):
     return [r.split(",") for r in open(os.path.join(env.dir, "sprt_trials.csv")).read().splitlines()]
 
 
-def sprt_env():
+def sprt_env(gates=None):
     env = Env()
     config.FINETUNE_GATE = "sprt"
+    config.FINETUNE_GATES = gates or {"A": "sprt", "B": "sprt"}
     make_ckpt(gv.B_CHECKPOINT, config.N_CHANNELS, seed=1)
     gv.last_swap_time = None
     pipe = EEGFineTunePipeline()
@@ -937,7 +950,8 @@ def test_sprt_mid_block_finetunes_only_the_model_that_crossed():
         assert buffer_total(pipe.slots["A"])[0] == buffer_total(pipe.slots["B"])[0] == 24
         assert sum(int(r[1]) for r in abrows(env)[1:]) == 4       # n_trials 加起來 = trial 數
         rows = sprt_rows(env)
-        assert rows[0] == ["trial", "model", "live", "correct", "step", "score", "decision", "p0", "p1", "alpha", "beta"]
+        assert rows[0] == ["trial", "model", "live", "correct", "step", "score", "decision", "p0", "p1", "alpha", "beta", "gate"]
+        assert {r[-1] for r in rows[1:]} == {"sprt"} and row[h.index("gate_A")] == row[h.index("gate_B")] == "sprt"
         assert len(rows) == 1 + 8 and rows[5][:7] == ["2", "A", "A", "0", "-0.693", "-2.079", "finetune"]
         assert rows[7][:4] == ["3", "A", "A", "1"] and rows[7][6] == ""   # trial 3 是新 A 的 trial
     finally:
@@ -1090,8 +1104,106 @@ def test_sprt_real_save_keeps_a_single_trial():
 
 def test_sprt_config_keys_read():
     adapt = config.JSON_CONFIG.get("online_adaptation", {})
-    assert adapt.get("finetune_gate") == "sprt" and config.FINETUNE_GATE == "sprt"
+    assert config.parse_finetune_gates(adapt.get("finetune_gate")) == config.FINETUNE_GATES  # "sprt" or {"A": .., "B": ..}
+    # biased-feedback branch: config.json uses the fixed schedule
+    # (main/experiment.py decides the updates)
+    assert config.FINETUNE_GATES == {"A": "fixed", "B": "fixed"}
+    assert config.FINETUNE_GATE == "fixed"
+    assert config.gate_of("A") == config.gate_of("B") == "fixed"
+    mixed = {"A": "sprt", "B": "block"}
+    assert config.parse_finetune_gates(mixed) == mixed
+
     assert (config.SPRT_P0, config.SPRT_P1, config.SPRT_ALPHA, config.SPRT_BETA) == (0.65, 0.85, 0.05, 0.2)
+
+
+# ---- per-model gates (finetune_gate = {"A": ..., "B": ...}) ----
+def test_mixed_gates_sprt_model_mid_block_block_model_at_block_end():
+    env, pipe = sprt_env({"A": "sprt", "B": "block"})
+    try:
+        h = EEGFineTunePipeline.HEADER
+        game = SprtGame(env, pipe, swap_at=lambda: T0 + 25)
+        for i in range(3):                                        # A 和 B 都連錯 3 個
+            game.trial(i, False, False)
+        assert game.saves == [[0, 1, 2]] and ckpt_files(env) == ["cA_001.pth"]   # 只有 SPRT 的 A 在 block 中間微調
+        row = abrows(env)[1]
+        assert row[h.index("trigger")] == "sprt" and row[10:12] == ["1", "0"]
+        assert row[h.index("gate_A")] == "sprt" and row[h.index("gate_B")] == "block"
+        b = [r for r in sprt_rows(env)[1:] if r[1] == "B"]
+        assert [r[6] for r in b] == ["", "", "shadow_finetune"] and {r[-1] for r in b} == {"block"}   # B 的 SPRT 只記錄
+        game.trial(3, True, True)                                 # block 結束：B 本 block 錯 3 個、run 正確率 1/4 < 0.75 -> 微調 B
+        assert game.saves == [[0, 1, 2], [3]] and sorted(ckpt_files(env)) == ["cA_001.pth", "cB_001.pth"]
+        row = abrows(env)[2]
+        assert row[h.index("trigger")] == "block" and row[10:12] == ["0", "1"] and row[h.index("n_trials")] == "1"
+        assert game.sprt_ticker.run_counts["B"] == [1, 4]
+    finally:
+        env.close()
+
+
+def test_mixed_gates_block_rule_uses_the_full_block_after_a_mid_block_save():
+    env, pipe = sprt_env({"A": "sprt", "B": "block"})
+    try:
+        config.FINETUNE_ACC_THRESHOLD = 0.8                       # B 3/4 = 0.75 < 0.8
+        game = SprtGame(env, pipe, swap_at=lambda: T0 + 25)
+        game.trial(0, False, False)                               # B 唯一錯的 trial，在中間存檔之前
+        game.trial(1, False, True); game.trial(2, False, True)   # A 連錯 3 個 -> A 微調並存檔 trial 0-2
+        assert game.saves == [[0, 1, 2]] and ckpt_files(env) == ["cA_001.pth"]
+        game.trial(3, True, True)                                 # 存檔後只有 trial 3 (B 對)，但完整 block 0-3 的 B 錯了 1 個
+        assert game.saves[-1] == [3] and ckpt_files(env) == ["cA_001.pth", "cB_001.pth"]
+        assert game.sprt_ticker.run_counts["B"] == [3, 4]
+    finally:
+        env.close()
+
+
+def test_mixed_gates_block_model_needs_run_accuracy_below_threshold():
+    env, pipe = sprt_env({"A": "block", "B": "sprt"})
+    try:
+        game = SprtGame(env, pipe)
+        pattern = (True, True, False, True)                       # A 3/4 = 0.75：有錯但 run 正確率不 < 0.75 -> 不微調
+        for i in range(4):
+            game.trial(i, pattern[i], True)
+        assert ckpt_files(env) == [] and game.saves == [[0, 1, 2, 3]]
+        a = [r for r in sprt_rows(env)[1:] if r[1] == "A"]
+        assert {r[-1] for r in a} == {"block"}
+        for i in range(4, 8):                                     # 第二個 block A 2/4 -> run 5/8 < 0.75 -> 微調 A
+            game.trial(i, i % 2 == 0, True)
+        assert ckpt_files(env) == ["cA_001.pth"] and game.sprt_ticker.run_counts["A"] == [5, 8]
+    finally:
+        env.close()
+
+
+def test_gate_config_parsing_and_gate_of():
+    parse = config.parse_finetune_gates
+    assert parse("sprt") == {"A": "sprt", "B": "sprt"} and parse("BLOCK") == {"A": "block", "B": "block"}
+    assert parse({"a": "SPRT", "B": "block"}) == {"A": "sprt", "B": "block"}
+    for bad in ({"A": "sprt"}, {"A": "sprt", "B": "fast"}, "wald", {"A": "sprt", "B": "block", "C": "sprt"}):
+        try:
+            parse(bad)
+            raise AssertionError(f"accepted {bad}")
+        except ValueError:
+            pass
+    saved = (config.FINETUNE_GATE, config.FINETUNE_GATES)
+    try:
+        config.FINETUNE_GATE, config.FINETUNE_GATES = "sprt", {"A": "sprt", "B": "block"}
+        assert (config.gate_of("A"), config.gate_of("B")) == ("sprt", "block")
+        config.FINETUNE_GATE = "block"                            # 全 block：舊路徑，兩個都是 block
+        assert (config.gate_of("A"), config.gate_of("B")) == ("block", "block")
+    finally:
+        config.FINETUNE_GATE, config.FINETUNE_GATES = saved
+
+
+def test_block_only_config_logs_block_gate_columns():
+    env = Env()
+    try:
+        make_ckpt(gv.B_CHECKPOINT, config.N_CHANNELS, seed=1)
+        pipe = EEGFineTunePipeline()
+        pipe.init_pipeline()
+        env.new_block(T0, seed=1)
+        pipe.run_calibration()
+        h = EEGFineTunePipeline.HEADER
+        row = abrows(env)[1]
+        assert row[h.index("trigger")] == "block" and row[h.index("gate_A")] == row[h.index("gate_B")] == "block"
+    finally:
+        env.close()
 
 
 def test_tcp_watchdog_waiting_then_silent_then_lost():

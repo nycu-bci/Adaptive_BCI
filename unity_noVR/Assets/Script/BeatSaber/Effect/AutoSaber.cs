@@ -68,31 +68,10 @@ public class AutoSaber : MonoBehaviour
             {
                 if (GM.use_LSL_to_controll_saber)
                 {
-                    int count1 = 0;
-                    float totalWeight = 0f;
-
-                    float minWeight = 1f;   // 最舊資料的權重
-                    float maxWeight = 5f;  // 最新資料的權重
-                    bool useExponential = false; // true = 指數遞增, false = 線性遞增
-
                     int[] history;
                     lock (tcp_predict.valueHistory) { history = tcp_predict.valueHistory.ToArray(); }
-                    int ii = 0;
-                    int n = history.Length;
-                    foreach (var item in history)
-                    {
-                        float tt = (float)ii / (n - 1);
-                        float weight = useExponential
-                            ? Mathf.Lerp(minWeight, maxWeight, Mathf.Pow(tt, 2))
-                            : Mathf.Lerp(minWeight, maxWeight, tt);
-
-                        totalWeight += weight;
-                        if (item == 1)
-                            count1 += Mathf.RoundToInt(weight);
-                        ii++;
-                    }
-                    // Debug.Log("########################## totalWeight: " + totalWeight + ", count1:" + count1);
-                    if (count1 >= totalWeight / 2f)
+                    // 投票規則抽到 BrainVote.cs (MI 任務場景共用同一份)：最近 100 個判決，權重 1 -> 5
+                    if (BrainVote.IsLeft(history))
                     {
                         saber = saberL;
                         if (note_x == 1)

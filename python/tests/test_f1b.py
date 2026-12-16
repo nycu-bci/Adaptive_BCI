@@ -294,7 +294,8 @@ def test_v2_decision_accepts_only_a_strictly_better_candidate():
     block = tiny_ds(32, seed=6)
     good, bad = tiny_model(1), tiny_model(2)
     # make `good` fit the block: train it on the block itself, leave `bad` random
-    R.train_select(good, block, block, R.make_gen(1), include_parent=False, epochs=6)
+    # lr fixed here: the test needs `good` to fit in 6 epochs, whatever online lr config.json uses
+    R.train_select(good, block, block, R.make_gen(1), include_parent=False, epochs=6, lr=0.002)
     acc, lp, lc = V.v2_decide(bad, good, block)
     assert acc and lc < lp
     acc2, lp2, lc2 = V.v2_decide(good, bad, block)

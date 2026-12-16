@@ -40,13 +40,20 @@ public static class Config
     public static int group_note_num = 5; // 設定一組 group 裡面有幾個 note
     public static float cube_space_time = 0.7f; // 對應地圖的產出間隔 // 在 NoteLogTrigger.cs, BeatmapSpawner.cs 裡面 用到，計算 beatThreshold_up 和 down
     public static bool adaptive_model = false; // 在 TimeLogger.cs 裡面用到，會根據實驗設定，決定是否要每 run update model // 之前寫在  BeatmapSpawner.cs
+
+    // biased-feedback experiment: MI task scene (MITaskController). The lobby sends task_stage to Python, then loads task_scene.
+    // Stage.TASK is deliberately NOT added to Config.Stage[]: MI_v2 has now_stage = 2 (TRAIN), and a longer array would
+    // make GameManager.Start send "Training" when MI_v2 opens.
+    public static string task_stage = "Task";
+    public static string task_scene = "MI_Task";
 }
 
 public enum Stage // Config.Stage[(int)Stage.LOBBY] 對應 Stage 字串
 {
     LOBBY,
     MI,
-    TRAIN
+    TRAIN,
+    TASK  // MI task scene (biased-feedback experiment); not in Config.Stage on purpose, see Config.task_stage
 }
 
 public enum Level

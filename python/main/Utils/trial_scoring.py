@@ -10,6 +10,8 @@ Per-trial scoring of the A/B predictors from Unity's real result.
 import csv
 import os
 import time
+
+import numpy as np
 import main.Utils.config as config
 import main.Utils.global_value as global_value
 
@@ -23,18 +25,28 @@ def snapshot_logs():
 
 
 def unity_vote(preds):
-    """preds: 0/1 predictions, oldest first. Returns 0/1, or None if fewer than 2 predictions."""
+    """Unity's weighted vote on 0/1 predictions (oldest first).
+
+    Returns 0/1, or None if fewer than 2 predictions. Same arithmetic as
+    Unity (BrainVote.cs / AutoSaber): float32 weights
+    Mathf.Lerp(1, 5, i / (n - 1)), float32 running total, RoundToInt
+    (half to even) of each left-hand weight, left if count1 >= total / 2.
+    """
     preds = preds[-HISTORY_LENGTH:]
     n = len(preds)
     if n < 2:
         return None
-    total, count1 = 0.0, 0
+    f32 = np.float32
+    total, count1 = f32(0.0), 0
+    denom = f32(n - 1)
     for i, p in enumerate(preds):
-        weight = 1.0 + 4.0 * i / (n - 1)
-        total += weight
+        tt = min(max(f32(i) / denom, f32(0.0)), f32(1.0))
+        weight = f32(1.0) + f32(4.0) * tt
+        total = f32(total + weight)
         if p == 1:
-            count1 += round(weight)  # C# Mathf.RoundToInt also rounds half to even
-    return 1 if count1 >= total / 2.0 else 0
+            # C# Mathf.RoundToInt also rounds half to even
+            count1 += int(round(float(weight)))
+    return 1 if f32(count1) >= total / f32(2.0) else 0
 
 
 def window_vote(entries):
@@ -42,17 +54,44 @@ def window_vote(entries):
     Not used online any more (whole-trial vote); kept for recomputing from predictions.csv."""
     if not entries:
         return None
-    n1 = sum(1 for _, p, _ in entries if p == 1)
+    n1 = sum(1 for e in entries if e[1] == 1)
     n0 = len(entries) - n1
     if n1 != n0:
         return 1 if n1 > n0 else 0
-    mean1 = sum(q for _, _, q in entries) / len(entries)
+    mean1 = sum(e[2] for e in entries) / len(entries)
     return 1 if mean1 > 0.5 else 0
 
 
 def unity_vote_at(log, t):
-    """Unity-style vote from the model's predictions made up to time t."""
-    return unity_vote([p for ts, p, _ in log if ts <= t])
+    """Unity-style vote from the model's raw predictions made up to time t."""
+    return unity_vote([e[1] for e in log if e[0] <= t])
+
+
+def sent_values_up_to(log, t):
+    """Return the 0/1 the model actually sent to Unity up to time t.
+
+    Entries without a sent value are skipped.
+    """
+    return [e[3] for e in log
+            if e[0] <= t and len(e) > 3 and e[3] is not None]
+
+
+def sent_vote_at(log, t):
+    """Unity-style vote from what was sent (after label flip / sham).
+
+    Should equal Unity's own result.
+    """
+    return unity_vote(sent_values_up_to(log, t))
+
+
+def changed_in_vote_window(log, t):
+    """Count the changed (flip / sham) values among the last sent ones.
+
+    Looks at the last HISTORY_LENGTH sent values up to time t.
+    """
+    entries = [e for e in log
+               if e[0] <= t and len(e) > 4 and e[3] is not None]
+    return sum(1 for e in entries[-HISTORY_LENGTH:] if e[4])
 
 
 def vote_info(t):
@@ -80,12 +119,19 @@ def model_prediction_suffix(end_ts, logs=None, vote_ts=None, live=None):
             f"LIVE={live} AT: {at:.3f}")
 
 
-def score_block(trials, logs=None, trial_live=None):
+def score_block(trials, logs=None, trial_live=None, raw_for_live=None):
     """
     trials: {idx: {'end','label','cut'?,'wrong_cut'?}} from the log; trial_live: {idx: broadcasting model at the vote}.
+    raw_for_live: score the broadcasting model from its own raw
+    predictions too (biased-feedback experiment, where Unity's result
+    comes from flipped / sham values). Default: True when an experiment
+    is running.
     Returns (scores, per_trial): scores = {name: (n_correct, n_scored)};
-    per_trial = {idx: {'vote_ts', 'live', 'A': bool|None, 'B': bool|None}} (None = could not be scored).
+    per_trial = {idx: {'vote_ts', 'live', 'unity', 'A': bool|None,
+    'B': bool|None}} (None = could not be scored).
     """
+    if raw_for_live is None:
+        raw_for_live = global_value.experiment is not None
     logs = logs if logs is not None else snapshot_logs()
     trial_live = trial_live if trial_live is not None else global_value.trial_live
     default_live = global_value.broadcast_model or global_value.live_model
@@ -96,9 +142,9 @@ def score_block(trials, logs=None, trial_live=None):
             continue
         vote_ts, unity_correct = vote_info(t)
         live = trial_live.get(idx, default_live)
-        res = {'vote_ts': vote_ts, 'live': live}
+        res = {'vote_ts': vote_ts, 'live': live, 'unity': unity_correct}
         for name in ("A", "B"):
-            if name == live:
+            if name == live and not raw_for_live:
                 res[name] = unity_correct
             else:
                 v = unity_vote_at(logs[name], vote_ts)
@@ -152,15 +198,25 @@ def wait_vote_flag_off(timeout=VOTE_WAIT_TIMEOUT_S, poll=0.02):
 
 
 def dump_predictions(path=None, since=None):
-    """把本 run 的所有預測 (A、B) 寫成 run{N}/predictions.csv：model, time, pred, prob1"""
+    """把本 run 的所有預測 (A、B) 寫成 run{N}/predictions.csv
+
+    欄位：model, time, pred (原始判決), prob1, sent (送給 Unity 的 0/1，
+    只有 live 模型有), changed (sent 被改 label / 假回饋改過 = 1)
+    """
     path = path or os.path.join(config.getRunDataDir(), "predictions.csv")
     since = global_value.run_start_time if since is None else since
     logs = snapshot_logs()
     with open(path, "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["model", "time", "pred", "prob1"])
+        w.writerow(["model", "time", "pred", "prob1", "sent", "changed"])
         for name in ("A", "B"):
-            for t, pred, prob in logs[name]:
-                if t >= since:
-                    w.writerow([name, f"{t:.3f}", pred, f"{prob:.4f}"])
+            for e in logs[name]:
+                if e[0] >= since:
+                    sent, changed = "", ""
+                    if len(e) > 3 and e[3] is not None:
+                        sent = e[3]
+                        changed = int(bool(e[4])) if len(e) > 4 else ""
+                    w.writerow([name, f"{e[0]:.3f}", e[1], f"{e[2]:.4f}",
+                                sent, changed])
+
     return path

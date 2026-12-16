@@ -34,7 +34,7 @@
     "auto_regenerate_mismatch": true
   },
   "game_settings": {
-    "trial_train_interval": 4,
+    "trial_train_interval": 8,
     "group_note_num": 5,
     "cube_space_time": 0.7,
     "adaptive_model": false,
@@ -42,17 +42,31 @@
   },
   "online_adaptation": {
     "batch_size": 8,
-    "learning_rate": 0.002,
+    "learning_rate": 0.001,
     "epochs": 4,
     "use_val": true,
     "switch_streak": 2,
     "finetune_acc_threshold": 0.75,
     "vote_offset_s": 4.25,
     "swap_guard_s": 1.5,
-    "finetune_gate": "sprt",
+    "finetune_gate": "fixed",
     "sprt_p0": 0.65,
     "sprt_p1": 0.85,
     "sprt_alpha": 0.05,
     "sprt_beta": 0.2
+  },
+  "experiment": {
+    "_comment": "偏誤回饋實驗：每天的 run 數、改 label 比例 (flip_step/flip_den)、假回饋、更新間隔、M0/M1 離線訓練",
+    "runs": {"assisted": 2, "standard": 2, "bias": 4, "washout": 2},
+    "update_interval": 8,
+    "flip_step": 3,
+    "flip_den": 10,
+    "sham_trials_per_hand": 24,
+    "sham_successes": 18,
+    "sham_send_num": 8,
+    "sham_send_den": 10,
+    "m0_skip_trials": 0,
+    "m1_include_assisted": false,
+    "offline": {"lr": 0.001, "batch_size": 32, "max_epochs": 30, "patience": 5, "val_fraction": 0.2, "seed": 42}
   }
 }
